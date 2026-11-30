@@ -12,6 +12,7 @@ import { DashboardPage } from '../pages/dashboard/DashboardPage';
 import { ProductsPage } from '../pages/products/ProductsPage';
 import { ProductRankingPage } from '../pages/products/ProductRankingPage';
 import { CategoriesPage } from '../pages/categories/CategoriesPage';
+import { UnitsPage } from '../pages/units/UnitsPage';
 import { InventoryPage } from '../pages/inventory/InventoryPage';
 import { StaffPage } from '../pages/staff/StaffPage';
 import { ActivityLogsPage } from '../pages/activityLogs/ActivityLogsPage';
@@ -95,6 +96,14 @@ export const AppRoutes = () => {
           element={
             <ProtectedRoute requiredPermission={PERMISSIONS.CATEGORIES_MANAGE}>
               <CategoriesPage />
+            </ProtectedRoute>
+          }
+        />
+        <Route
+          path="units"
+          element={
+            <ProtectedRoute requiredPermission={PERMISSIONS.CATEGORIES_MANAGE}>
+              <UnitsPage />
             </ProtectedRoute>
           }
         />

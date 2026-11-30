@@ -6,6 +6,7 @@ import {
   Package,
   Boxes,
   FolderTree,
+  Scale,
   Users,
   Truck,
   Percent,
@@ -76,6 +77,13 @@ export const NAVIGATION_ITEMS = [
     name: 'Categories',
     path: '/categories',
     icon: FolderTree,
+    permission: PERMISSIONS.CATEGORIES_MANAGE,
+    category: 'Retail Operations'
+  },
+  {
+    name: 'Units',
+    path: '/units',
+    icon: Scale,
     permission: PERMISSIONS.CATEGORIES_MANAGE,
     category: 'Retail Operations'
   },

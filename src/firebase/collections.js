@@ -13,6 +13,7 @@ export const COLLECTIONS = {
   PRODUCTS: 'products',
   PRODUCT_VARIANTS: 'productVariants',
   CATEGORIES: 'categories',
+  UNITS: 'units',
   BRANDS: 'brands',
 
   // Inventory & Warehouse Operations
@@ -111,6 +112,11 @@ export const COLLECTION_METADATA = {
     phase: 'Phase 2',
     description: 'Category hierarchy (Spices, Grains, Flours, Oils, Personal Care)',
     indexes: ['parentId', 'displayOrder', 'status']
+  },
+  [COLLECTIONS.UNITS]: {
+    phase: 'Phase 2',
+    description: 'Product unit names, symbols, and suggested variant sizes',
+    indexes: ['name', 'isActive']
   },
   [COLLECTIONS.BRANDS]: {
     phase: 'Phase 2',

@@ -8,6 +8,8 @@ import {
   Sparkles,
   Plus,
   Trash2,
+  ArrowUp,
+  ArrowDown,
   RefreshCw,
   AlertCircle,
   QrCode,
@@ -18,6 +20,7 @@ import { ImageUploader } from '../common/ImageUploader';
 import { VideoUploader } from '../common/VideoUploader';
 import { getAllCategories } from '../../firebase/categoryService';
 import { getAllBrands } from '../../firebase/brandService';
+import { DEFAULT_UNITS, getAllUnits } from '../../firebase/unitService';
 import { formatCurrency } from '../../utils/formatters';
 import { normalizeProductType, PRODUCT_TYPES } from '../../utils/productTypes.js';
 
@@ -39,6 +42,19 @@ export const ProductFormModal = ({
   const [activeTab, setActiveTab] = useState('basic');
   const [categories, setCategories] = useState([]);
   const [brands, setBrands] = useState([]);
+  const [units, setUnits] = useState(DEFAULT_UNITS);
+
+  useEffect(() => {
+    let isMounted = true;
+    if (isOpen) {
+      getAllUnits()
+        .then((liveUnits) => {
+          if (isMounted && Array.isArray(liveUnits) && liveUnits.length > 0) setUnits(liveUnits);
+        })
+        .catch((error) => console.warn('Failed to load product units:', error));
+    }
+    return () => { isMounted = false; };
+  }, [isOpen]);
 
   // Load live categories strictly from Firestore / LocalStorage
   useEffect(() => {
@@ -113,6 +129,10 @@ export const ProductFormModal = ({
     frontImageUrl: '',
     backImageUrl: '',
     videoUrl: '',
+    baseUnitId: 'unit-gram',
+    baseUnitName: 'Gram',
+    baseUnitSymbol: 'g',
+    baseUnitQuickAddSizes: [100, 250, 500],
     variants: [
       {
         id: 'var-temp-1',
@@ -171,6 +191,11 @@ export const ProductFormModal = ({
           expiryDate: String(item.expiryDate || '2027-12-31')
         };
       });
+      const variantUnit = parsedVariants[0]?.unit;
+      const selectedUnit = units.find((unit) => unit.id === initialData.baseUnitId) ||
+        units.find((unit) => unit.symbol === variantUnit || unit.name.toLowerCase() === String(variantUnit || '').toLowerCase()) ||
+        units.find((unit) => unit.id === 'unit-gram') ||
+        units[0];
 
       const tagsFormatted = Array.isArray(initialData.tags)
         ? initialData.tags.map(t => typeof t === 'string' ? t : String(t?.name || t?.label || '')).filter(Boolean).join(', ')
@@ -209,9 +234,18 @@ export const ProductFormModal = ({
         backImageUrl: String(initialData.backImageUrl || ''),
         videoUrl: String(initialData.videoUrl || ''),
         imageUrl: String(img),
+        baseUnitId: selectedUnit?.id || initialData.baseUnitId || 'unit-gram',
+        baseUnitName: selectedUnit?.name || initialData.baseUnitName || 'Gram',
+        baseUnitSymbol: selectedUnit?.symbol || initialData.baseUnitSymbol || variantUnit || 'g',
+        baseUnitQuickAddSizes: selectedUnit?.quickAddSizes || initialData.baseUnitQuickAddSizes || [100, 250, 500],
         variants: parsedVariants
       });
     } else {
+      const defaultUnit = units.find((unit) => unit.id === 'unit-gram' && unit.isActive) ||
+        units.find((unit) => unit.isActive) ||
+        units[0] ||
+        DEFAULT_UNITS[0];
+      const defaultSize = Number(defaultUnit.quickAddSizes?.[0] || 500);
       setFormData({
         name: '',
         tamilName: '',
@@ -244,13 +278,17 @@ export const ProductFormModal = ({
         backImageUrl: '',
         videoUrl: '',
         imageUrl: '',
+        baseUnitId: defaultUnit.id,
+        baseUnitName: defaultUnit.name,
+        baseUnitSymbol: defaultUnit.symbol,
+        baseUnitQuickAddSizes: defaultUnit.quickAddSizes,
         variants: [
           {
             id: `var-${Date.now()}`,
-            name: '500g Pack',
-            weight: 500,
-            unit: 'g',
-            sku: `SKU-${Math.floor(1000 + Math.random() * 9000)}`,
+            name: `${defaultSize} ${defaultUnit.symbol} Pack`,
+            weight: defaultSize,
+            unit: defaultUnit.symbol,
+            sku: `SKU-${defaultSize}${defaultUnit.symbol.toUpperCase()}-${Math.floor(1000 + Math.random() * 9000)}`,
             barcode: `890${Math.floor(1000000000 + Math.random() * 9000000000)}`,
             purchasePrice: 90,
             mrp: 130,
@@ -264,7 +302,7 @@ export const ProductFormModal = ({
       });
     }
     setActiveTab('basic');
-  }, [initialData, isOpen, categories]);
+  }, [initialData, isOpen, categories, units]);
 
   if (!isOpen) return null;
 
@@ -316,6 +354,33 @@ export const ProductFormModal = ({
     }));
   };
 
+  const handleUnitChange = (unitId) => {
+    const selectedUnit = units.find((unit) => unit.id === unitId);
+    if (!selectedUnit) return;
+
+    setFormData((prev) => {
+      const variants = [...prev.variants];
+      if (!initialData && variants.length === 1) {
+        const firstSize = Number(selectedUnit.quickAddSizes?.[0] || 1);
+        variants[0] = {
+          ...variants[0],
+          name: `${firstSize} ${selectedUnit.symbol} Pack`,
+          weight: firstSize,
+          unit: selectedUnit.symbol
+        };
+      }
+
+      return {
+        ...prev,
+        baseUnitId: selectedUnit.id,
+        baseUnitName: selectedUnit.name,
+        baseUnitSymbol: selectedUnit.symbol,
+        baseUnitQuickAddSizes: selectedUnit.quickAddSizes || [],
+        variants
+      };
+    });
+  };
+
   // Add a standard pack variant
   const handleAddPackVariant = (weight, unit) => {
     const randomSuffix = Math.floor(1000 + Math.random() * 9000);
@@ -359,6 +424,17 @@ export const ProductFormModal = ({
     }));
   };
 
+  const handleMoveVariant = (index, direction) => {
+    setFormData((prev) => {
+      const targetIndex = index + (direction === 'up' ? -1 : 1);
+      if (targetIndex < 0 || targetIndex >= prev.variants.length) return prev;
+
+      const variants = [...prev.variants];
+      [variants[index], variants[targetIndex]] = [variants[targetIndex], variants[index]];
+      return { ...prev, variants };
+    });
+  };
+
   // Form submission
   const handleSubmit = (e) => {
     if (e) e.preventDefault();
@@ -394,6 +470,12 @@ export const ProductFormModal = ({
     }
     return Array.isArray(subs) ? subs : [];
   }, [selectedCategory]);
+
+  const selectedUnit = units.find((unit) => unit.id === formData.baseUnitId);
+  const quickAddSizes = selectedUnit?.quickAddSizes?.length
+    ? selectedUnit.quickAddSizes
+    : formData.baseUnitQuickAddSizes || [];
+  const quickAddSymbol = selectedUnit?.symbol || formData.baseUnitSymbol || 'g';
 
   // Pricing calculations for first variant
   const safeVariants = Array.isArray(formData?.variants) ? formData.variants : [];
@@ -991,26 +1073,36 @@ export const ProductFormModal = ({
         {activeTab === 'variants' && (
           <div className="space-y-4 animate-in fade-in">
             {/* Quick pack size buttons */}
-            <div className="flex items-center justify-between">
-              <span className="text-xs font-bold text-slate-800">
-                Pack Size Variants ({safeVariants.length})
-              </span>
-              <div className="flex items-center gap-1.5">
+            <div className="flex flex-wrap items-center justify-between gap-3">
+              <div className="flex flex-wrap items-center gap-3">
+                <span className="text-xs font-bold text-slate-800">
+                  Pack Size Variants ({safeVariants.length})
+                </span>
+                <div className="flex items-center gap-1.5">
+                  <span className="text-[11px] text-slate-400">Unit:</span>
+                  <select
+                    value={formData.baseUnitId || ''}
+                    onChange={(event) => handleUnitChange(event.target.value)}
+                    className="input-text w-36 py-1 text-xs"
+                  >
+                    {units.filter((unit) => unit.isActive || unit.id === formData.baseUnitId).map((unit) => (
+                      <option key={unit.id} value={unit.id}>
+                        {unit.name} ({unit.symbol}){unit.isActive ? '' : ' — Disabled'}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+              </div>
+              <div className="flex flex-wrap items-center gap-1.5">
                 <span className="text-[11px] text-slate-400">Quick Add:</span>
-                {[
-                  { w: 100, u: 'g' },
-                  { w: 250, u: 'g' },
-                  { w: 500, u: 'g' },
-                  { w: 1, u: 'kg' },
-                  { w: 5, u: 'kg' }
-                ].map((pack) => (
+                {quickAddSizes.map((size) => (
                   <button
-                    key={`${pack.w}${pack.u}`}
+                    key={`${size}${quickAddSymbol}`}
                     type="button"
-                    onClick={() => handleAddPackVariant(pack.w, pack.u)}
+                    onClick={() => handleAddPackVariant(size, quickAddSymbol)}
                     className="px-2 py-0.5 rounded text-[11px] font-semibold bg-emerald-50 text-emerald-800 border border-emerald-200 hover:bg-emerald-100"
                   >
-                    +{pack.w}{pack.u}
+                    +{size} {quickAddSymbol}
                   </button>
                 ))}
               </div>
@@ -1026,16 +1118,39 @@ export const ProductFormModal = ({
                     <span className="font-bold text-slate-800">
                       Variant #{index + 1}: {v.name}
                     </span>
-                    {safeVariants.length > 1 && (
+                    <div className="flex items-center gap-1">
                       <button
                         type="button"
-                        onClick={() => handleRemoveVariant(index)}
-                        className="text-rose-500 hover:text-rose-700 p-1"
-                        title="Remove Variant"
+                        onClick={() => handleMoveVariant(index, 'up')}
+                        disabled={index === 0}
+                        className="rounded p-1 text-slate-500 transition-colors hover:bg-slate-200 hover:text-slate-800 disabled:cursor-not-allowed disabled:opacity-30"
+                        title="Move Variant Up"
+                        aria-label={`Move variant ${index + 1} up`}
                       >
-                        <Trash2 className="w-3.5 h-3.5" />
+                        <ArrowUp className="h-3.5 w-3.5" />
                       </button>
-                    )}
+                      <button
+                        type="button"
+                        onClick={() => handleMoveVariant(index, 'down')}
+                        disabled={index === safeVariants.length - 1}
+                        className="rounded p-1 text-slate-500 transition-colors hover:bg-slate-200 hover:text-slate-800 disabled:cursor-not-allowed disabled:opacity-30"
+                        title="Move Variant Down"
+                        aria-label={`Move variant ${index + 1} down`}
+                      >
+                        <ArrowDown className="h-3.5 w-3.5" />
+                      </button>
+                      {safeVariants.length > 1 && (
+                        <button
+                          type="button"
+                          onClick={() => handleRemoveVariant(index)}
+                          className="p-1 text-rose-500 hover:text-rose-700"
+                          title="Remove Variant"
+                          aria-label={`Remove variant ${index + 1}`}
+                        >
+                          <Trash2 className="w-3.5 h-3.5" />
+                        </button>
+                      )}
+                    </div>
                   </div>
 
                   <div className="grid grid-cols-2 sm:grid-cols-5 gap-2">
