@@ -310,7 +310,15 @@ export const createProduct = async (productData, user, { requireRemote = false }
 export const updateProduct = async (id, updatedData, user) => {
   const currentProducts = getStoredProducts();
   const index = currentProducts.findIndex((p) => p.id === id);
-  const oldProduct = index !== -1 ? currentProducts[index] : {};
+  let oldProduct = index !== -1 ? currentProducts[index] : {};
+
+  if (isFirebaseConfigured) {
+    const productSnapshot = await getDoc(doc(db, COLLECTIONS.PRODUCTS, id));
+    const remoteProduct = productSnapshot.exists()
+      ? productSnapshot.data()
+      : await getProductById(id);
+    if (remoteProduct) oldProduct = { ...oldProduct, ...remoteProduct };
+  }
 
   const updatedRecord = formatRecordForUserApp({
     ...oldProduct,
