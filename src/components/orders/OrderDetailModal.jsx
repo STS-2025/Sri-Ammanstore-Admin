@@ -300,6 +300,17 @@ export const OrderDetailModal = ({
             </span>
 
             <div className="flex flex-wrap items-center gap-2 text-xs">
+              {order.status === 'pending' && (
+                <button
+                  disabled={isUpdating}
+                  onClick={() => handleAdvanceStatus('confirmed')}
+                  className="btn-primary"
+                >
+                  <CheckCircle2 className="w-3.5 h-3.5" />
+                  <span>Confirm Order</span>
+                </button>
+              )}
+
               {order.status === 'confirmed' && (
                 <button
                   disabled={isUpdating}

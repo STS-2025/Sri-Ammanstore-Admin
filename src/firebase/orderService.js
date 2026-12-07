@@ -431,7 +431,7 @@ export const updateItemPickStatus = async (orderId, itemId, newPickStatus, user)
     items.every((item) => ['packed', 'replaced', 'unavailable'].includes(item.pickStatus));
   order.timeline = order.timeline || [];
 
-  if (order.status === 'confirmed' && hasPackingProgress) {
+  if (['pending', 'confirmed'].includes(order.status) && hasPackingProgress) {
     order.status = 'picking';
     order.timeline.push({
       status: 'picking',
@@ -600,7 +600,7 @@ export const handleUnavailableProduct = async ({
   const hasPackingProgress = items.some((item) => item.pickStatus !== 'pending');
   const allItemsResolved = items.length > 0 &&
     items.every((item) => ['packed', 'replaced', 'unavailable'].includes(item.pickStatus));
-  if (order.status === 'confirmed' && hasPackingProgress) {
+  if (['pending', 'confirmed'].includes(order.status) && hasPackingProgress) {
     order.status = 'picking';
     order.timeline.push({
       status: 'picking',

@@ -1,11 +1,12 @@
 import React from 'react';
-import { Check, Clock, PackageCheck, Truck, Home, XCircle } from 'lucide-react';
+import { Check, Clock, Package, PackageCheck, Truck, Home, XCircle } from 'lucide-react';
 import { formatDateTime } from '../../utils/formatters';
 
 export const ORDER_STAGES = [
   { key: 'placed', label: 'Order Placed', icon: Clock },
   { key: 'confirmed', label: 'Confirmed', icon: Check },
-  { key: 'packed', label: 'Packed & Picked', icon: PackageCheck },
+  { key: 'picking', label: 'Picking', icon: Package },
+  { key: 'packed', label: 'Packed', icon: PackageCheck },
   { key: 'dispatched', label: 'Dispatched', icon: Truck },
   { key: 'delivered', label: 'Delivered', icon: Home }
 ];
@@ -17,11 +18,13 @@ export const OrderTimeline = ({ currentStatus = 'placed', history = [] }) => {
     placed: 0,
     pending: 0,
     confirmed: 1,
-    packing: 1,
-    packed: 2,
-    dispatched: 3,
-    out_for_delivery: 3,
-    delivered: 4
+    picking: 2,
+    packing: 2,
+    packed: 3,
+    ready: 3,
+    dispatched: 4,
+    out_for_delivery: 4,
+    delivered: 5
   };
 
   const activeIndex = statusIndexMap[currentStatus] ?? 0;
