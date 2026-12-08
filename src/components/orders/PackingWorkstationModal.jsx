@@ -50,7 +50,8 @@ export const PackingWorkstationModal = ({
   const [workflowReason, setWorkflowReason] = useState('');
 
   const notify = useNotification();
-  const { currentUser } = usePermissions();
+  const { currentUser, userRole } = usePermissions();
+  const actionUser = currentUser ? { ...currentUser, role: currentUser.role || userRole } : null;
 
   useEffect(() => {
     setActiveOrder(order);
@@ -109,7 +110,7 @@ export const PackingWorkstationModal = ({
       const matchedVariant = products
         .flatMap((product) => (product.variants || []).map((variant) => ({ product, variant })))
         .find(({ product, variant }) =>
-          [variant.barcode, variant.sku, product.barcode, product.sku]
+          [variant.barcode, variant.sku]
             .some((code) => normalizeScanCode(code) === normalizedCode)
         );
 
@@ -148,7 +149,7 @@ export const PackingWorkstationModal = ({
 
       try {
         const nextStatus = matchedItem.pickStatus === 'pending' ? 'picked' : 'packed';
-        const updated = await updateItemPickStatus(activeOrder.id, matchedItem.id, nextStatus, currentUser);
+        const updated = await updateItemPickStatus(activeOrder.id, matchedItem.id, nextStatus, actionUser);
         setActiveOrder(updated);
         notify.success(
           nextStatus === 'picked' ? 'Item Picked' : 'Item Packed',
@@ -161,7 +162,7 @@ export const PackingWorkstationModal = ({
       }
     } else {
       const catalogMatch = products.some((product) =>
-        [product.barcode, product.sku, ...(product.variants || []).flatMap((variant) => [variant.barcode, variant.sku])]
+        (product.variants || []).flatMap((variant) => [variant.barcode, variant.sku])
           .some((code) => normalizeScanCode(code) === normalizedCode)
       );
       notify.error(
@@ -175,7 +176,7 @@ export const PackingWorkstationModal = ({
 
   const handleMarkItemStatus = async (itemId, status) => {
     try {
-      const updated = await updateItemPickStatus(activeOrder.id, itemId, status, currentUser);
+      const updated = await updateItemPickStatus(activeOrder.id, itemId, status, actionUser);
       setActiveOrder(updated);
       notify.success('Item Status Updated', `Item marked as ${status}.`);
       if (onOrderUpdated) onOrderUpdated(updated);
@@ -205,7 +206,7 @@ export const PackingWorkstationModal = ({
         replacementVariant: selectedReplacement,
         partialQty: partialQuantity,
         reason: workflowReason,
-        user: currentUser
+        user: actionUser
       });
 
       setActiveOrder(updated);

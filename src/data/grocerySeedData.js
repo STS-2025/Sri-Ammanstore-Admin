@@ -118,7 +118,7 @@ export const INITIAL_PRODUCTS = [
     isOffer: true,
     rankingScore: 98,
     tags: ['turmeric', 'haldi', 'aachi', 'manjal', 'spices'],
-    imageUrl: 'https://images.unsplash.com/photo-1615485290382-441e4d049cb5?auto=format&fit=crop&w=400&q=80',
+    imageUrls: ['https://images.unsplash.com/photo-1615485290382-441e4d049cb5?auto=format&fit=crop&w=400&q=80'],
     variants: [
       {
         id: 'var-001-1',
@@ -174,7 +174,7 @@ export const INITIAL_PRODUCTS = [
     isOffer: false,
     rankingScore: 99,
     tags: ['oil', 'sesame', 'gingelly', 'idhayam', 'nallenna'],
-    imageUrl: 'https://images.unsplash.com/photo-1474979266404-7eaacbcd87c5?auto=format&fit=crop&w=400&q=80',
+    imageUrls: ['https://images.unsplash.com/photo-1474979266404-7eaacbcd87c5?auto=format&fit=crop&w=400&q=80'],
     variants: [
       {
         id: 'var-002-1',
@@ -230,7 +230,7 @@ export const INITIAL_PRODUCTS = [
     isOffer: false,
     rankingScore: 95,
     tags: ['rice', 'ponni', 'boiled rice', 'staple', 'arisi'],
-    imageUrl: 'https://images.unsplash.com/photo-1586201375761-83865001e31c?auto=format&fit=crop&w=400&q=80',
+    imageUrls: ['https://images.unsplash.com/photo-1586201375761-83865001e31c?auto=format&fit=crop&w=400&q=80'],
     variants: [
       {
         id: 'var-003-1',
@@ -286,7 +286,7 @@ export const INITIAL_PRODUCTS = [
     isOffer: true,
     rankingScore: 91,
     tags: ['dal', 'toor dal', 'tata', 'paruppu', 'protein'],
-    imageUrl: 'https://images.unsplash.com/photo-1596797882948-735959cfd41f?auto=format&fit=crop&w=400&q=80',
+    imageUrls: ['https://images.unsplash.com/photo-1596797882948-735959cfd41f?auto=format&fit=crop&w=400&q=80'],
     variants: [
       {
         id: 'var-004-1',
@@ -327,7 +327,7 @@ export const INITIAL_PRODUCTS = [
     isOffer: false,
     rankingScore: 94,
     tags: ['sambar', 'sakthi', 'masala', 'curry powder'],
-    imageUrl: 'https://images.unsplash.com/photo-1596040033229-a9821ebd058d?auto=format&fit=crop&w=400&q=80',
+    imageUrls: ['https://images.unsplash.com/photo-1596040033229-a9821ebd058d?auto=format&fit=crop&w=400&q=80'],
     variants: [
       {
         id: 'var-005-1',
@@ -383,7 +383,7 @@ export const INITIAL_PRODUCTS = [
     isOffer: false,
     rankingScore: 96,
     tags: ['atta', 'wheat', 'roti', 'aashirvaad', 'maavu'],
-    imageUrl: 'https://images.unsplash.com/photo-1509440159596-0249088772ff?auto=format&fit=crop&w=400&q=80',
+    imageUrls: ['https://images.unsplash.com/photo-1509440159596-0249088772ff?auto=format&fit=crop&w=400&q=80'],
     variants: [
       {
         id: 'var-006-1',
@@ -424,7 +424,7 @@ export const INITIAL_PRODUCTS = [
     isOffer: false,
     rankingScore: 89,
     tags: ['coffee', 'filter coffee', 'narasus', 'beverage', 'kaapi'],
-    imageUrl: 'https://images.unsplash.com/photo-1514432324607-a09d9b4aefdd?auto=format&fit=crop&w=400&q=80',
+    imageUrls: ['https://images.unsplash.com/photo-1514432324607-a09d9b4aefdd?auto=format&fit=crop&w=400&q=80'],
     variants: [
       {
         id: 'var-007-1',

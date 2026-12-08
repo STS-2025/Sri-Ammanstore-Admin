@@ -32,6 +32,14 @@ const TABS = [
   { id: 'badges', label: '5. Merchandising', icon: Sparkles }
 ];
 
+const setImageUrlAt = (imageUrls = [], index, value) => {
+  const updated = [...imageUrls];
+  while (updated.length <= index) updated.push(null);
+  updated[index] = value;
+  while (updated.length && !updated[updated.length - 1]) updated.pop();
+  return updated;
+};
+
 export const ProductFormModal = ({
   isOpen,
   onClose,
@@ -43,6 +51,8 @@ export const ProductFormModal = ({
   const [categories, setCategories] = useState([]);
   const [brands, setBrands] = useState([]);
   const [units, setUnits] = useState(DEFAULT_UNITS);
+  const [isCustomSizeOpen, setIsCustomSizeOpen] = useState(false);
+  const [customSize, setCustomSize] = useState('');
 
   useEffect(() => {
     let isMounted = true;
@@ -125,9 +135,7 @@ export const ProductFormModal = ({
     isNew: true,
     isOffer: false,
     rankingScore: 80,
-    imageUrl: '',
-    frontImageUrl: '',
-    backImageUrl: '',
+    imageUrls: [],
     videoUrl: '',
     baseUnitId: 'unit-gram',
     baseUnitName: 'Gram',
@@ -154,7 +162,9 @@ export const ProductFormModal = ({
 
   useEffect(() => {
     if (initialData) {
-      const img = initialData.frontImageUrl || initialData.imageUrl || initialData.image || (Array.isArray(initialData.imageUrls) ? initialData.imageUrls[0] : '') || '';
+      const imageUrls = Array.isArray(initialData.imageUrls)
+        ? [...initialData.imageUrls]
+        : [initialData.frontImageUrl || initialData.imageUrl || initialData.image || '', initialData.backImageUrl || ''];
       const fssaiVal = initialData.fssaiLicense || initialData.fssaiNumber || '';
 
       const matchedCat = (categories || []).find(
@@ -163,8 +173,6 @@ export const ProductFormModal = ({
 
       const rawList = Array.isArray(initialData.variants) && initialData.variants.length > 0
         ? initialData.variants
-        : Array.isArray(initialData.options) && initialData.options.length > 0
-        ? initialData.options
         : [initialData];
 
       const parsedVariants = rawList.map((v, idx) => {
@@ -180,8 +188,8 @@ export const ProductFormModal = ({
           name: String(item.name || item.unit || item.unitSize || (item.weight ? `${item.weight}g Pack` : 'Standard Pack')),
           weight: isNaN(Number(item.weight)) ? 500 : Number(item.weight),
           unit: String(item.unit || 'g'),
-          sku: String(item.sku || initialData?.sku || `SKU-${initialData?.id || '100'}-${idx}`),
-          barcode: String(item.barcode || initialData?.barcode || ''),
+          sku: String(item.sku || `SKU-${initialData?.id || '100'}-${idx}`),
+          barcode: String(item.barcode || ''),
           purchasePrice: isNaN(Number(item.purchasePrice)) ? 90 : Number(item.purchasePrice),
           mrp: finalM,
           sellingPrice: sPrice,
@@ -230,10 +238,8 @@ export const ProductFormModal = ({
         isNew: Boolean(initialData.isNew),
         isOffer: Boolean(initialData.isOffer),
         rankingScore: isNaN(Number(initialData.rankingScore)) ? 80 : Number(initialData.rankingScore),
-        frontImageUrl: String(img),
-        backImageUrl: String(initialData.backImageUrl || ''),
+        imageUrls,
         videoUrl: String(initialData.videoUrl || ''),
-        imageUrl: String(img),
         baseUnitId: selectedUnit?.id || initialData.baseUnitId || 'unit-gram',
         baseUnitName: selectedUnit?.name || initialData.baseUnitName || 'Gram',
         baseUnitSymbol: selectedUnit?.symbol || initialData.baseUnitSymbol || variantUnit || 'g',
@@ -274,10 +280,8 @@ export const ProductFormModal = ({
         isNew: true,
         isOffer: false,
         rankingScore: 80,
-        frontImageUrl: '',
-        backImageUrl: '',
+        imageUrls: [],
         videoUrl: '',
-        imageUrl: '',
         baseUnitId: defaultUnit.id,
         baseUnitName: defaultUnit.name,
         baseUnitSymbol: defaultUnit.symbol,
@@ -305,6 +309,11 @@ export const ProductFormModal = ({
   }, [initialData, isOpen, categories, units]);
 
   if (!isOpen) return null;
+
+  const updateImage = (index, value) => setFormData((previous) => ({
+    ...previous,
+    imageUrls: setImageUrlAt(previous.imageUrls, index, value)
+  }));
 
   const updatePrimaryVariant = (field, value) => {
     setFormData((prev) => {
@@ -384,6 +393,15 @@ export const ProductFormModal = ({
   // Add a standard pack variant
   const handleAddPackVariant = (weight, unit) => {
     const randomSuffix = Math.floor(1000 + Math.random() * 9000);
+    const existingVariants = Array.isArray(formData.variants) ? formData.variants : [];
+    const referenceVariant = existingVariants.find((variant) =>
+      Number(variant.weight) > 0 && String(variant.unit || '').toLowerCase() === String(unit || '').toLowerCase()
+    ) || existingVariants.find((variant) => Number(variant.weight) > 0);
+    const priceForSize = (price) => {
+      const amount = Number(price);
+      if (!referenceVariant || !Number.isFinite(amount) || !Number(referenceVariant.weight)) return 0;
+      return Math.round((amount * Number(weight) / Number(referenceVariant.weight) + Number.EPSILON) * 100) / 100;
+    };
     const newVariant = {
       id: `var-${Date.now()}-${randomSuffix}`,
       name: `${weight}${unit} Pack`,
@@ -391,9 +409,9 @@ export const ProductFormModal = ({
       unit,
       sku: `${(formData.brandName || 'PRD').slice(0, 3).toUpperCase()}-${weight}${unit}-${randomSuffix}`,
       barcode: `890${Math.floor(1000000000 + Math.random() * 9000000000)}`,
-      purchasePrice: 100,
-      mrp: 140,
-      sellingPrice: 125,
+      purchasePrice: priceForSize(referenceVariant?.purchasePrice),
+      mrp: priceForSize(referenceVariant?.mrp),
+      sellingPrice: priceForSize(referenceVariant?.sellingPrice),
       stock: 25,
       safetyStock: 10,
       batchNumber: 'B-2026-BATCH',
@@ -404,6 +422,14 @@ export const ProductFormModal = ({
       ...prev,
       variants: [...prev.variants, newVariant]
     }));
+  };
+
+  const handleAddCustomSize = () => {
+    const size = Number(customSize);
+    if (!Number.isFinite(size) || size <= 0) return;
+    handleAddPackVariant(size, quickAddSymbol);
+    setCustomSize('');
+    setIsCustomSizeOpen(false);
   };
 
   // Update variant field
@@ -439,7 +465,6 @@ export const ProductFormModal = ({
   const handleSubmit = (e) => {
     if (e) e.preventDefault();
     const primary = formData.variants?.[0] || {};
-    const img = formData.frontImageUrl || formData.imageUrl || '';
     const finalData = {
       ...formData,
       tamilName: formData.tamilName || formData.nameTamil || '',
@@ -448,8 +473,9 @@ export const ProductFormModal = ({
       price: Number(primary.sellingPrice ?? 115),
       mrp: Number(primary.mrp ?? 130),
       stock: Number(primary.stock ?? 40),
-      imageUrl: img,
-      frontImageUrl: img,
+      imageUrls: (formData.imageUrls || []).filter((image, index, images) =>
+        image || index < images.length - 1
+      ),
       tags: typeof formData.tags === 'string'
         ? formData.tags.split(',').map((t) => t.trim()).filter(Boolean)
         : formData.tags,
@@ -593,28 +619,16 @@ export const ProductFormModal = ({
               <div className="pt-2 border-t border-emerald-200/60 grid grid-cols-1 sm:grid-cols-2 gap-3 items-center">
                 <ImageUploader
                   label="Product Front Image (Photo)"
-                  value={formData.frontImageUrl || formData.imageUrl}
-                  onChange={({ previewUrl }) => setFormData((prev) => ({
-                    ...prev,
-                    frontImageUrl: previewUrl,
-                    imageUrl: previewUrl
-                  }))}
-                  onRemove={() => setFormData((prev) => ({
-                    ...prev,
-                    frontImageUrl: '',
-                    imageUrl: ''
-                  }))}
+                  value={formData.imageUrls?.[0] || ''}
+                  onChange={({ previewUrl }) => updateImage(0, previewUrl)}
+                  onRemove={() => updateImage(0, '')}
                 />
                 <div>
                   <label className="input-label text-[11px] text-slate-700">Or Paste Front Image Direct URL</label>
                   <input
                     type="url"
-                    value={formData.frontImageUrl || formData.imageUrl || ''}
-                    onChange={(e) => setFormData((prev) => ({
-                      ...prev,
-                      frontImageUrl: e.target.value,
-                      imageUrl: e.target.value
-                    }))}
+                    value={formData.imageUrls?.[0] || ''}
+                    onChange={(e) => updateImage(0, e.target.value)}
                     placeholder="https://images.unsplash.com/photo-..."
                     className="input-text text-xs font-mono bg-white"
                   />
@@ -843,29 +857,17 @@ export const ProductFormModal = ({
 
                 <ImageUploader
                   label="Front Product Photo (1:1 Ratio)"
-                  value={formData.frontImageUrl || formData.imageUrl}
-                  onChange={({ previewUrl }) => setFormData({
-                    ...formData,
-                    frontImageUrl: previewUrl,
-                    imageUrl: previewUrl
-                  })}
-                  onRemove={() => setFormData({
-                    ...formData,
-                    frontImageUrl: '',
-                    imageUrl: ''
-                  })}
+                  value={formData.imageUrls?.[0] || ''}
+                  onChange={({ previewUrl }) => updateImage(0, previewUrl)}
+                  onRemove={() => updateImage(0, '')}
                 />
 
                 <div>
                   <label className="input-label">Front Image Direct URL (Alternative / CDN)</label>
                   <input
                     type="url"
-                    value={formData.frontImageUrl || formData.imageUrl || ''}
-                    onChange={(e) => setFormData({
-                      ...formData,
-                      frontImageUrl: e.target.value,
-                      imageUrl: e.target.value
-                    })}
+                    value={formData.imageUrls?.[0] || ''}
+                    onChange={(e) => updateImage(0, e.target.value)}
                     placeholder="https://images.unsplash.com/photo-front..."
                     className="input-text text-xs font-mono"
                   />
@@ -886,17 +888,17 @@ export const ProductFormModal = ({
 
                 <ImageUploader
                   label="Back Product Photo (Ingredients / Barcode / Nutrition)"
-                  value={formData.backImageUrl}
-                  onChange={({ previewUrl }) => setFormData({ ...formData, backImageUrl: previewUrl })}
-                  onRemove={() => setFormData({ ...formData, backImageUrl: '' })}
+                  value={formData.imageUrls?.[1] || ''}
+                  onChange={({ previewUrl }) => updateImage(1, previewUrl)}
+                  onRemove={() => updateImage(1, '')}
                 />
 
                 <div>
                   <label className="input-label">Back Image Direct URL (Alternative / CDN)</label>
                   <input
                     type="url"
-                    value={formData.backImageUrl || ''}
-                    onChange={(e) => setFormData({ ...formData, backImageUrl: e.target.value })}
+                    value={formData.imageUrls?.[1] || ''}
+                    onChange={(e) => updateImage(1, e.target.value)}
                     placeholder="https://images.unsplash.com/photo-back..."
                     className="input-text text-xs font-mono"
                   />
@@ -1105,8 +1107,61 @@ export const ProductFormModal = ({
                     +{size} {quickAddSymbol}
                   </button>
                 ))}
+                <button
+                  type="button"
+                  onClick={() => setIsCustomSizeOpen((open) => !open)}
+                  aria-expanded={isCustomSizeOpen}
+                  className="px-2 py-0.5 rounded text-[11px] font-semibold bg-white text-emerald-800 border border-emerald-300 hover:bg-emerald-50"
+                >
+                  Custom
+                </button>
               </div>
             </div>
+
+            {isCustomSizeOpen && (
+              <div className="flex flex-wrap items-end gap-2 rounded-lg border border-emerald-200 bg-emerald-50/60 p-3">
+                <div>
+                  <label htmlFor="custom-variant-size" className="text-[10px] font-semibold text-slate-600 block mb-1">
+                    Custom size ({quickAddSymbol})
+                  </label>
+                  <input
+                    id="custom-variant-size"
+                    type="number"
+                    min="0.001"
+                    step="any"
+                    value={customSize}
+                    onChange={(event) => setCustomSize(event.target.value)}
+                    onKeyDown={(event) => {
+                      if (event.key === 'Enter') {
+                        event.preventDefault();
+                        handleAddCustomSize();
+                      }
+                    }}
+                    placeholder={`Enter size in ${quickAddSymbol}`}
+                    className="input-text w-44 py-1 text-xs"
+                    autoFocus
+                  />
+                </div>
+                <button
+                  type="button"
+                  onClick={handleAddCustomSize}
+                  disabled={!Number.isFinite(Number(customSize)) || Number(customSize) <= 0}
+                  className="px-3 py-1.5 rounded text-xs font-semibold bg-emerald-700 text-white hover:bg-emerald-800 disabled:cursor-not-allowed disabled:opacity-50"
+                >
+                  Add Size
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setCustomSize('');
+                    setIsCustomSizeOpen(false);
+                  }}
+                  className="px-2 py-1.5 rounded text-xs font-medium text-slate-600 hover:bg-white"
+                >
+                  Cancel
+                </button>
+              </div>
+            )}
 
             <div className="space-y-3 max-h-72 overflow-y-auto pr-1">
               {safeVariants.map((v, index) => (
@@ -1206,6 +1261,7 @@ export const ProductFormModal = ({
                       <span className="text-[10px] text-slate-400 block">Purchase (₹)</span>
                       <input
                         type="number"
+                        step="0.01"
                         value={v.purchasePrice}
                         onChange={(e) => handleVariantChange(index, 'purchasePrice', Number(e.target.value))}
                         className="input-text text-xs py-1 font-mono"
@@ -1215,6 +1271,7 @@ export const ProductFormModal = ({
                       <span className="text-[10px] text-slate-400 block">MRP (₹)</span>
                       <input
                         type="number"
+                        step="0.01"
                         value={v.mrp}
                         onChange={(e) => handleVariantChange(index, 'mrp', Number(e.target.value))}
                         className="input-text text-xs py-1 font-mono"
@@ -1224,6 +1281,7 @@ export const ProductFormModal = ({
                       <span className="text-[10px] text-slate-400 block">Selling (₹)</span>
                       <input
                         type="number"
+                        step="0.01"
                         value={v.sellingPrice}
                         onChange={(e) => handleVariantChange(index, 'sellingPrice', Number(e.target.value))}
                         className="input-text text-xs py-1 font-mono font-bold text-emerald-800"

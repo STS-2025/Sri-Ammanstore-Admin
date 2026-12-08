@@ -271,31 +271,13 @@ class FirebaseService {
     await _clearLocalSessionState();
   }
 
-  /// Resolves a barcode stored on either the product or one of its variants.
+  /// Resolves a barcode stored on a product variant.
   Future<Product?> lookupProductByBarcode(String barcode) async {
     final String cleanBarcode = barcode.trim();
     if (cleanBarcode.isEmpty) return null;
 
     try {
-      final products = firestore.collection('products');
-      final exactMatch = await products
-          .where('barcode', isEqualTo: cleanBarcode)
-          .limit(1)
-          .get();
-
-      if (exactMatch.docs.isNotEmpty) {
-        final doc = exactMatch.docs.first;
-        final product = Product.fromCatalogData(
-          doc.data(),
-          doc.id,
-          cleanBarcode,
-        );
-        if (product != null) return product;
-      }
-
-      // Barcode values are commonly stored on variants instead of the
-      // product root, which cannot be queried by exact root-field equality.
-      final catalog = await products.get();
+      final catalog = await firestore.collection('products').get();
       for (final doc in catalog.docs) {
         final product = Product.fromCatalogData(
           doc.data(),

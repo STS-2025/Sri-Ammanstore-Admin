@@ -35,10 +35,13 @@ export const normalizeOrder = (data) => {
 
   const rawAddr = data.deliveryAddress || data.address || {};
   const deliveryAddress = {
+    ...rawAddr,
     addressLine: rawAddr.addressLine || [rawAddr.flatNo, rawAddr.street, rawAddr.addressLine1, rawAddr.addressLine2].filter(Boolean).join(', ') || rawAddr.address || 'Standard Delivery Address',
     landmark: rawAddr.landmark || '',
     locality: rawAddr.locality || rawAddr.city || rawAddr.district || 'Tuticorin',
-    pincode: rawAddr.pincode || rawAddr.zipCode || rawAddr.pinCode || '628002'
+    pincode: rawAddr.pincode || rawAddr.zipCode || rawAddr.pinCode || '628002',
+    lat: rawAddr.lat ?? rawAddr.latitude ?? rawAddr.location?.lat ?? rawAddr.location?.latitude,
+    lng: rawAddr.lng ?? rawAddr.lon ?? rawAddr.longitude ?? rawAddr.location?.lng ?? rawAddr.location?.longitude
   };
 
   const rawItems = data.items || data.cartItems || [];
@@ -177,7 +180,13 @@ export const getOrderById = async (id) => {
 /**
  * Transition Order Status and record immutable Timeline & History
  */
-export const updateOrderStatus = async (orderId, newStatus, reason = '', user) => {
+export const updateOrderStatus = async (orderId, newStatus, reason = '', user, assignedPicker = null) => {
+  if (newStatus === 'picking' && (
+    !assignedPicker?.uid || assignedPicker.role !== 'packing_staff' || assignedPicker.status !== 'active'
+  )) {
+    throw new Error('Assign an active Packing & Fulfillment staff member before starting picking.');
+  }
+
   const orders = await getAllOrders();
   const index = orders.findIndex((o) => o.id === orderId || o.orderNumber === orderId || o.orderId === orderId);
   if (index === -1) throw new Error(`Order ${orderId} not found`);
@@ -207,6 +216,14 @@ export const updateOrderStatus = async (orderId, newStatus, reason = '', user) =
 
   order.status = newStatus;
   order.timeline = [...(order.timeline || []), timelineEntry];
+
+  if (newStatus === 'picking' && assignedPicker) {
+    order.assignedPickerId = assignedPicker.uid;
+    order.assignedPickerName = assignedPicker.displayName || assignedPicker.email || 'Packing Staff';
+    order.assignedPickerEmail = assignedPicker.email || '';
+    order.assignedPickerRole = assignedPicker.role;
+    order.assignedPickerAt = new Date().toISOString();
+  }
 
   if (newStatus === 'packed') {
     order.packedAt = new Date().toISOString();
@@ -395,6 +412,13 @@ export const updateItemPickStatus = async (orderId, itemId, newPickStatus, user)
   const orders = await getAllOrders();
   const index = orders.findIndex((o) => o.id === orderId || o.orderNumber === orderId || o.orderId === orderId);
   if (index === -1) throw new Error(`Order ${orderId} not found`);
+  const existingOrder = orders[index];
+  if (existingOrder.status !== 'picking' || !existingOrder.assignedPickerId) {
+    throw new Error('Assign a packing and fulfillment staff member before starting work on this order.');
+  }
+  if (user?.uid !== existingOrder.assignedPickerId && !['store_manager', 'super_admin'].includes(user?.role)) {
+    throw new Error('This order is assigned to another packing staff member.');
+  }
   if (!['pending', 'picked', 'packed'].includes(newPickStatus)) {
     throw new Error(`Invalid item pick status: ${newPickStatus}`);
   }
@@ -426,23 +450,12 @@ export const updateItemPickStatus = async (orderId, itemId, newPickStatus, user)
 
   order.items = items;
 
-  const hasPackingProgress = items.some((item) => item.pickStatus !== 'pending');
   const allItemsResolved = items.length > 0 &&
     items.every((item) => ['packed', 'replaced', 'unavailable'].includes(item.pickStatus));
   order.timeline = order.timeline || [];
 
-  if (['pending', 'confirmed'].includes(order.status) && hasPackingProgress) {
-    order.status = 'picking';
-    order.timeline.push({
-      status: 'picking',
-      label: 'Picking In Progress',
-      timestamp: new Date().toISOString(),
-      actor: user?.displayName || user?.email || 'Packing Staff'
-    });
-  }
-
   const hasPackedItems = items.some((item) => ['packed', 'replaced'].includes(item.pickStatus));
-  if (allItemsResolved && hasPackedItems && ['confirmed', 'picking'].includes(order.status)) {
+  if (allItemsResolved && hasPackedItems && order.status === 'picking') {
     order.status = 'packed';
     order.packedAt = new Date().toISOString();
     order.packedBy = user?.displayName || user?.email || 'Packing Staff';
@@ -507,6 +520,13 @@ export const handleUnavailableProduct = async ({
   const orders = await getAllOrders();
   const index = orders.findIndex((o) => o.id === orderId || o.orderNumber === orderId || o.orderId === orderId);
   if (index === -1) throw new Error(`Order ${orderId} not found`);
+  const existingOrder = orders[index];
+  if (existingOrder.status !== 'picking' || !existingOrder.assignedPickerId) {
+    throw new Error('Assign a packing and fulfillment staff member before resolving order items.');
+  }
+  if (user?.uid !== existingOrder.assignedPickerId && !['store_manager', 'super_admin'].includes(user?.role)) {
+    throw new Error('This order is assigned to another packing staff member.');
+  }
   if (!['replace', 'partial_fulfill', 'cancel_item'].includes(action)) {
     throw new Error(`Invalid unavailable-item action: ${action}`);
   }
@@ -597,20 +617,10 @@ export const handleUnavailableProduct = async ({
   order.gstAmount = Math.round(newSubtotal * 0.05);
   order.totalAmount = Math.max(0, newSubtotal + order.gstAmount + (order.deliveryFee || 0) - (order.discountAmount || 0));
 
-  const hasPackingProgress = items.some((item) => item.pickStatus !== 'pending');
   const allItemsResolved = items.length > 0 &&
     items.every((item) => ['packed', 'replaced', 'unavailable'].includes(item.pickStatus));
-  if (['pending', 'confirmed'].includes(order.status) && hasPackingProgress) {
-    order.status = 'picking';
-    order.timeline.push({
-      status: 'picking',
-      label: 'Picking In Progress',
-      timestamp: new Date().toISOString(),
-      actor: user?.displayName || user?.email || 'Packing Staff'
-    });
-  }
   const hasPackedItems = items.some((item) => ['packed', 'replaced'].includes(item.pickStatus));
-  if (allItemsResolved && hasPackedItems && ['confirmed', 'picking'].includes(order.status)) {
+  if (allItemsResolved && hasPackedItems && order.status === 'picking') {
     order.status = 'packed';
     order.packedAt = new Date().toISOString();
     order.packedBy = user?.displayName || user?.email || 'Packing Staff';

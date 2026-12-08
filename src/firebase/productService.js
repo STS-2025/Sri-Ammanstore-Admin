@@ -1,10 +1,11 @@
-import { collection, doc, getDocs, getDoc, setDoc, updateDoc, deleteDoc, serverTimestamp, collectionGroup, query } from 'firebase/firestore';
+import { collection, doc, getDocs, getDoc, setDoc, updateDoc, deleteDoc, deleteField, serverTimestamp, collectionGroup, query } from 'firebase/firestore';
 import { db, isFirebaseConfigured } from './config';
 import { COLLECTIONS } from './collections';
 import { INITIAL_PRODUCTS } from '../data/grocerySeedData';
 import { logActivity } from './auditLogger';
 
 const LOCAL_STORAGE_KEY = 'grocery_admin_products_v2';
+const LEGACY_PRODUCT_FIELDS = ['options', 'imageUrl', 'frontImageUrl', 'backImageUrl', 'image', 'sku', 'barcode'];
 
 // Helper to initialize local storage
 const getStoredProducts = () => {
@@ -29,9 +30,6 @@ const saveStoredProducts = (products) => {
         const copy = { ...p };
         // Firestore remains the source of truth for inline images. Avoid filling
         // the browser's small localStorage quota with duplicate data URLs.
-        ['frontImageUrl', 'imageUrl', 'backImageUrl', 'image'].forEach((field) => {
-          if (typeof copy[field] === 'string' && copy[field].startsWith('data:image')) delete copy[field];
-        });
         if (Array.isArray(copy.imageUrls)) {
           copy.imageUrls = copy.imageUrls.filter((url) => typeof url !== 'string' || !url.startsWith('data:image'));
         }
@@ -44,12 +42,56 @@ const saveStoredProducts = (products) => {
   }
 };
 
+const normalizeProductImageUrls = (record = {}) => {
+  const images = Array.isArray(record.imageUrls) ? [...record.imageUrls] : [];
+  if (!images[0]) images[0] = record.frontImageUrl || record.imageUrl || record.image || '';
+  if (!images[1]) images[1] = record.backImageUrl || '';
+  while (images.length && !images[images.length - 1]) images.pop();
+  return images;
+};
+
+const normalizeProductVariants = (item) => {
+  const rawVariants = Array.isArray(item.variants) && item.variants.length > 0
+    ? item.variants
+    : [{
+        id: `var-${item.id}`,
+        name: item.unit || item.weight || '1 pkg',
+        mrp: item.mrp ?? item.originalPrice ?? item.price ?? item.sellingPrice ?? 0,
+        sellingPrice: item.sellingPrice ?? item.price ?? item.offerPrice ?? item.discountPrice ?? 0,
+        stock: item.stock ?? 10,
+        sku: `SKU-${item.id}`,
+        barcode: ''
+      }];
+
+  return rawVariants.map((variant, index) => {
+    const sellingPrice = Number(variant.sellingPrice ?? variant.price ?? variant.offerPrice ?? item.sellingPrice ?? item.price ?? 0);
+    const mrp = Number(variant.mrp ?? variant.originalPrice ?? item.mrp ?? item.price ?? sellingPrice);
+    return {
+      ...variant,
+      id: variant.id || `var-${item.id}-${index}`,
+      name: variant.name || variant.weight || variant.unit || '1 pkg',
+      sellingPrice,
+      price: sellingPrice,
+      mrp: mrp >= sellingPrice ? mrp : sellingPrice,
+      stock: Number(variant.stock ?? item.stock ?? 10),
+      sku: variant.sku || `SKU-${item.id}-${index}`,
+      barcode: variant.barcode || ''
+    };
+  });
+};
+
+const normalizeStoredProducts = () => {
+  const products = getStoredProducts().map((product) => formatProductRecord(product));
+  saveStoredProducts(products);
+  return products;
+};
+
 /**
  * Fetch all products with their variants (checking top-level products and category items subcollections)
  */
 export const getAllProducts = async () => {
   if (!isFirebaseConfigured) {
-    return getStoredProducts();
+    return normalizeStoredProducts();
   }
 
   try {
@@ -93,58 +135,15 @@ export const getAllProducts = async () => {
       const normCategoryName = item.categoryName || item.category || 'General';
       const normCategoryId = item.categoryId || item.category || 'General';
       const normBrandName = item.brandName || item.brand || 'Sri Amman Store';
-      const normImage = item.imageUrl || item.frontImageUrl || item.image || (Array.isArray(item.imageUrls) ? item.imageUrls[0] : '') || '';
-
-      let rawVariants = Array.isArray(item.variants) && item.variants.length > 0 ? item.variants : null;
-
-      if (!rawVariants && Array.isArray(item.options) && item.options.length > 0) {
-        rawVariants = item.options.map((opt, idx) => ({
-          id: `var-${item.id}-${idx}`,
-          name: opt.unit || opt.unitSize || `${opt.weight || 500}g`,
-          sellingPrice: Number(opt.sellingPrice ?? opt.price ?? item.sellingPrice ?? item.price ?? 0),
-          mrp: Number(opt.mrp ?? item.mrp ?? opt.sellingPrice ?? 0),
-          stock: Number(opt.stock ?? item.stock ?? 10),
-          sku: item.sku || `SKU-${item.id}-${idx}`,
-          barcode: item.barcode || ''
-        }));
-      }
-
-      if (!rawVariants) {
-        const rootSellingPrice = Number(item.sellingPrice ?? item.price ?? item.offerPrice ?? item.discountPrice ?? 0);
-        const rootMrp = Number(item.mrp ?? item.originalPrice ?? item.price ?? rootSellingPrice);
-        rawVariants = [
-          {
-            id: `var-${item.id}`,
-            name: item.unit || item.weight || '1 pkg',
-            mrp: rootMrp,
-            sellingPrice: rootSellingPrice,
-            stock: Number(item.stock ?? 10),
-            sku: item.sku || `SKU-${item.id}`,
-            barcode: item.barcode || ''
-          }
-        ];
-      }
-
-      const normalizedVariants = rawVariants.map((v, idx) => {
-        const sPrice = Number(v.sellingPrice ?? v.price ?? v.offerPrice ?? item.sellingPrice ?? item.price ?? 0);
-        const mPrice = Number(v.mrp ?? v.originalPrice ?? item.mrp ?? item.price ?? sPrice);
-        return {
-          ...v,
-          id: v.id || `var-${item.id}-${idx}`,
-          name: v.name || v.weight || v.unit || '1 pkg',
-          sellingPrice: sPrice,
-          price: sPrice,
-          mrp: mPrice >= sPrice ? mPrice : sPrice,
-          stock: Number(v.stock ?? item.stock ?? 10),
-          sku: v.sku || item.sku || `SKU-${item.id}-${idx}`,
-          barcode: v.barcode || item.barcode || ''
-        };
-      });
+      const imageUrls = normalizeProductImageUrls(item);
+      const normalizedVariants = normalizeProductVariants(item);
 
       const primaryVariant = normalizedVariants[0] || {};
 
+      const productFields = { ...item };
+      LEGACY_PRODUCT_FIELDS.forEach((field) => delete productFields[field]);
       const normalized = {
-        ...item,
+        ...productFields,
         id: item.id,
         name: normName,
         tamilName: normTamil,
@@ -152,8 +151,7 @@ export const getAllProducts = async () => {
         categoryName: normCategoryName,
         categoryId: normCategoryId,
         brandName: normBrandName,
-        imageUrl: normImage,
-        frontImageUrl: normImage,
+        imageUrls,
         price: primaryVariant.sellingPrice,
         sellingPrice: primaryVariant.sellingPrice,
         mrp: primaryVariant.mrp,
@@ -172,10 +170,10 @@ export const getAllProducts = async () => {
       return resultList;
     }
 
-    return getStoredProducts();
+    return normalizeStoredProducts();
   } catch (err) {
     console.warn('[Firestore] Falling back to cached products:', err.message);
-    return getStoredProducts();
+    return normalizeStoredProducts();
   }
 };
 
@@ -187,47 +185,22 @@ export const getProductById = async (id) => {
   return products.find((p) => p.id === id) || null;
 };
 
-const formatRecordForUserApp = (record) => {
+const formatProductRecord = (record) => {
   const normName = record.name || record.productName || record.title || 'Grocery Item';
   const normTamil = record.tamilName || record.nameTamil || '';
-  const img = record.imageUrl || record.frontImageUrl || record.image || (Array.isArray(record.imageUrls) ? record.imageUrls[0] : '') || '';
-
-  const rawVariants = Array.isArray(record.variants) && record.variants.length > 0 ? record.variants : [];
+  const imageUrls = normalizeProductImageUrls(record);
+  const rawVariants = normalizeProductVariants(record);
   const primary = rawVariants[0] || {};
 
   const sPrice = Number(primary.sellingPrice ?? primary.price ?? record.sellingPrice ?? record.price ?? 0);
   const mrpVal = Number(primary.mrp ?? record.mrp ?? sPrice);
   const stockVal = Number(primary.stock ?? record.stock ?? 10);
 
-  const options = rawVariants.map((v) => ({
-    unit: v.name || `${v.weight || 500}${v.unit || 'g'}`,
-    unitSize: v.unit || `${v.weight || 500}${v.unit || 'g'}`,
-    weight: v.weight || 500,
-    sellingPrice: Number(v.sellingPrice ?? v.price ?? sPrice),
-    price: Number(v.sellingPrice ?? v.price ?? sPrice),
-    mrp: Number(v.mrp ?? mrpVal),
-    stock: Number(v.stock ?? stockVal)
-  }));
-
-  if (options.length === 0) {
-    options.push({
-      unit: record.unit || '1 pkg',
-      unitSize: record.unit || '1 pkg',
-      weight: record.weight || 500,
-      sellingPrice: sPrice,
-      price: sPrice,
-      mrp: mrpVal,
-      stock: stockVal
-    });
-  }
-
-  const imageUrls = [record.frontImageUrl || record.imageUrl, record.backImageUrl].filter(Boolean);
-  if (imageUrls.length === 0 && img) {
-    imageUrls.push(img);
-  }
+  const productFields = { ...record };
+  LEGACY_PRODUCT_FIELDS.forEach((field) => delete productFields[field]);
 
   return {
-    ...record,
+    ...productFields,
     name: normName,
     productName: normName,
     nameTamil: normTamil,
@@ -240,11 +213,8 @@ const formatRecordForUserApp = (record) => {
     mrp: mrpVal,
     stock: stockVal,
     unit: primary.name || record.unit || '1 pkg',
-    imageUrl: img,
-    frontImageUrl: img,
     imageUrls,
-    options,
-    variants: rawVariants.length > 0 ? rawVariants : options
+    variants: rawVariants
   };
 };
 
@@ -253,7 +223,7 @@ const formatRecordForUserApp = (record) => {
  */
 export const createProduct = async (productData, user, { requireRemote = false } = {}) => {
   const newId = `prod-${Date.now().toString(36)}`;
-  const productRecord = formatRecordForUserApp({
+  const productRecord = formatProductRecord({
     ...productData,
     id: newId,
     createdAt: new Date().toISOString(),
@@ -320,7 +290,7 @@ export const updateProduct = async (id, updatedData, user) => {
     if (remoteProduct) oldProduct = { ...oldProduct, ...remoteProduct };
   }
 
-  const updatedRecord = formatRecordForUserApp({
+  const updatedRecord = formatProductRecord({
     ...oldProduct,
     ...updatedData,
     id,
@@ -340,6 +310,7 @@ export const updateProduct = async (id, updatedData, user) => {
         doc(db, COLLECTIONS.PRODUCTS, id),
         {
           ...updatedRecord,
+          ...Object.fromEntries(LEGACY_PRODUCT_FIELDS.map((field) => [field, deleteField()])),
           serverTimestamp: serverTimestamp()
         },
         { merge: true }
@@ -351,6 +322,7 @@ export const updateProduct = async (id, updatedData, user) => {
           doc(db, COLLECTIONS.PRODUCTS, categoryPath, 'items', id),
           {
             ...updatedRecord,
+            ...Object.fromEntries(LEGACY_PRODUCT_FIELDS.map((field) => [field, deleteField()])),
             category: categoryPath,
             serverTimestamp: serverTimestamp()
           },

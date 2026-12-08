@@ -211,6 +211,20 @@ export const getAllStaffProfiles = async () => {
   return snapshot.docs.map((staffDoc) => ({ ...staffDoc.data(), uid: staffDoc.id }));
 };
 
+export const getActivePackingStaffProfiles = async () => {
+  if (!isFirebaseConfigured) {
+    return Object.values(DEMO_USERS).filter((profile) =>
+      profile.role === ROLES.PACKING_STAFF && profile.status === 'active'
+    );
+  }
+
+  const snapshot = await getDocs(collection(db, COLLECTIONS.USERS));
+  return snapshot.docs
+    .map((staffDoc) => ({ ...staffDoc.data(), uid: staffDoc.id }))
+    .filter((profile) => profile.role === ROLES.PACKING_STAFF && profile.status === 'active')
+    .sort((a, b) => (a.displayName || '').localeCompare(b.displayName || ''));
+};
+
 export const createStaffAccount = async ({ email, password, displayName, phone, role }) => {
   await requireStaffAdministrator();
   const cleanEmail = (email || '').trim().toLowerCase();

@@ -18,9 +18,7 @@ export const ProductCard = ({ product, onEdit, onView, onAdjustStock }) => {
     mrp = 0,
     stock = 0,
     safetyStock = 10,
-    imageUrl,
-    frontImageUrl,
-    backImageUrl,
+    imageUrls = [],
     videoUrl,
     unit = 'g',
     weight = 500,
@@ -59,9 +57,9 @@ export const ProductCard = ({ product, onEdit, onView, onAdjustStock }) => {
   }, [videoUrl]);
 
   // Determine which media to display
-  const currentImageSrc = activeView === 'back' && backImageUrl 
-    ? backImageUrl 
-    : (frontImageUrl || imageUrl);
+  const frontImageUrl = imageUrls[0] || '';
+  const backImageUrl = imageUrls[1] || '';
+  const currentImageSrc = activeView === 'back' && backImageUrl ? backImageUrl : frontImageUrl;
 
   const hasMultipleMedia = Boolean(backImageUrl || videoUrl);
 

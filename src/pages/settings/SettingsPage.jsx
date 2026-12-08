@@ -25,7 +25,14 @@ export const SettingsPage = () => {
   const [settings, setSettings] = useState(() => {
     try {
       const stored = localStorage.getItem(SETTINGS_LOCAL_KEY);
-      if (stored) return JSON.parse(stored);
+      if (stored) {
+        const savedSettings = JSON.parse(stored);
+        return {
+          ...savedSettings,
+          storeLatitude: savedSettings.storeLatitude ?? '11.017',
+          storeLongitude: savedSettings.storeLongitude ?? '76.966'
+        };
+      }
     } catch (e) {}
 
     return {
@@ -35,6 +42,8 @@ export const SettingsPage = () => {
       storePhone: '+91 98401 22334',
       storeEmail: 'support@sriammanstore.com',
       storeAddress: '142, Cross Cut Road, Gandhipuram, Coimbatore - 641012, Tamil Nadu',
+      storeLatitude: '11.017',
+      storeLongitude: '76.966',
       gstin: '33AAAAA0000A1Z5',
       fssaiLicense: '12423002000456',
       upiId: '',
@@ -351,6 +360,32 @@ export const SettingsPage = () => {
                 className="input-text text-xs"
               />
             </div>
+
+            <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+              <div>
+                <label className="input-label">Store Hub Latitude</label>
+                <input
+                  type="number"
+                  step="any"
+                  value={settings.storeLatitude ?? '11.017'}
+                  onChange={(e) => setSettings({ ...settings, storeLatitude: e.target.value })}
+                  className="input-text text-xs font-mono"
+                />
+              </div>
+              <div>
+                <label className="input-label">Store Hub Longitude</label>
+                <input
+                  type="number"
+                  step="any"
+                  value={settings.storeLongitude ?? '76.966'}
+                  onChange={(e) => setSettings({ ...settings, storeLongitude: e.target.value })}
+                  className="input-text text-xs font-mono"
+                />
+              </div>
+            </div>
+            <p className="-mt-3 text-[10px] text-slate-400">
+              Used to assign North, South, East, or West delivery zones. Set these to the exact store map pin for the best direction result.
+            </p>
 
             <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
               <div>

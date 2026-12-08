@@ -53,27 +53,15 @@ const normalizeProductSearchText = (value = '') => String(value)
   .toLowerCase()
   .trim();
 
-const getProductVariants = (product) => (
-  Array.isArray(product.variants) && product.variants.length > 0
-    ? product.variants
-    : [{
-        id: `var-${product.id}`,
-        name: product.unit || '1 pkg',
-        sellingPrice: product.sellingPrice || product.price || 0,
-        mrp: product.mrp || product.sellingPrice || 0,
-        stock: product.stock || 0,
-        sku: product.sku || '',
-        barcode: product.barcode || ''
-      }]
-);
+const getProductVariants = (product) => Array.isArray(product.variants) ? product.variants : [];
 
 const createProductSearchMatch = (product, variant) => ({
   productId: product.id,
   productName: product.name,
   variantId: variant.id,
   variantName: variant.name,
-  sku: variant.sku || product.sku,
-  barcode: variant.barcode || product.barcode,
+  sku: variant.sku || '',
+  barcode: variant.barcode || '',
   sellingPrice: Number(variant.sellingPrice || variant.price || product.sellingPrice || 0),
   mrp: Number(variant.mrp || product.mrp || variant.sellingPrice || 0),
   stock: Number(variant.stock ?? product.stock ?? 10),
@@ -86,7 +74,7 @@ const findProductByBarcodeOrSku = (products, value) => {
 
   for (const product of products) {
     const variant = getProductVariants(product).find((candidate) =>
-      [candidate.barcode, candidate.sku, product.barcode, product.sku]
+      [candidate.barcode, candidate.sku]
         .some((code) => normalizeProductSearchText(code) === searchCode)
     );
     if (variant) return createProductSearchMatch(product, variant);
@@ -318,15 +306,7 @@ export const CreateManualOrderPage = () => {
 
           let foundMatch = null;
           for (const p of products) {
-            const variants = Array.isArray(p.variants) && p.variants.length > 0 ? p.variants : [{
-              id: `var-${p.id}`,
-              name: p.unit || '1 pkg',
-              sellingPrice: p.sellingPrice || p.price || 0,
-              mrp: p.mrp || p.sellingPrice || 0,
-              stock: p.stock || 0,
-              sku: p.sku || '',
-              barcode: p.barcode || ''
-            }];
+            const variants = getProductVariants(p);
 
             const matchedVar = variants.find(
               (v) => (v.barcode || '').toLowerCase() === barcode || (v.sku || '').toLowerCase() === barcode
@@ -338,8 +318,8 @@ export const CreateManualOrderPage = () => {
                 productName: p.name,
                 variantId: matchedVar.id,
                 variantName: matchedVar.name,
-                sku: matchedVar.sku || p.sku,
-                barcode: matchedVar.barcode || p.barcode,
+                sku: matchedVar.sku || '',
+                barcode: matchedVar.barcode || '',
                 sellingPrice: Number(matchedVar.sellingPrice || p.sellingPrice || 0),
                 mrp: Number(matchedVar.mrp || p.mrp || matchedVar.sellingPrice || 0),
                 stock: Number(matchedVar.stock ?? p.stock ?? 10),
@@ -484,15 +464,7 @@ export const CreateManualOrderPage = () => {
       const pBrand = normalizeProductSearchText(p.brandName);
 
       // Check variants
-      const variants = Array.isArray(p.variants) && p.variants.length > 0 ? p.variants : [{
-        id: `var-${p.id}`,
-        name: p.unit || '1 pkg',
-        sellingPrice: p.sellingPrice || p.price || 0,
-        mrp: p.mrp || p.sellingPrice || 0,
-        stock: p.stock || 0,
-        sku: p.sku || '',
-        barcode: p.barcode || ''
-      }];
+      const variants = getProductVariants(p);
 
       variants.forEach((v) => {
         const vSku = normalizeProductSearchText(v.sku);
@@ -519,8 +491,8 @@ export const CreateManualOrderPage = () => {
             sellingPrice: Number(v.sellingPrice || v.price || p.sellingPrice || 0),
             mrp: Number(v.mrp || p.mrp || v.sellingPrice || 0),
             stock: Number(v.stock ?? p.stock ?? 10),
-            sku: v.sku || p.sku || `SKU-${p.id}`,
-            barcode: v.barcode || p.barcode || '',
+            sku: v.sku || `SKU-${p.id}`,
+            barcode: v.barcode || '',
             location: getStorageLocation(p, v),
             startsWithScore
           });
@@ -736,15 +708,7 @@ export const CreateManualOrderPage = () => {
       // Product Barcode Search
       let foundMatch = null;
       for (const p of products) {
-        const variants = Array.isArray(p.variants) && p.variants.length > 0 ? p.variants : [{
-          id: `var-${p.id}`,
-          name: p.unit || '1 pkg',
-          sellingPrice: p.sellingPrice || p.price || 0,
-          mrp: p.mrp || p.sellingPrice || 0,
-          stock: p.stock || 0,
-          sku: p.sku || '',
-          barcode: p.barcode || ''
-        }];
+        const variants = getProductVariants(p);
 
         const matchedVar = variants.find(
           (v) => (v.barcode || '').toLowerCase() === val.toLowerCase() || (v.sku || '').toLowerCase() === val.toLowerCase()
@@ -756,8 +720,8 @@ export const CreateManualOrderPage = () => {
             productName: p.name,
             variantId: matchedVar.id,
             variantName: matchedVar.name,
-            sku: matchedVar.sku || p.sku,
-            barcode: matchedVar.barcode || p.barcode,
+            sku: matchedVar.sku || '',
+            barcode: matchedVar.barcode || '',
             sellingPrice: Number(matchedVar.sellingPrice || p.sellingPrice || 0),
             mrp: Number(matchedVar.mrp || p.mrp || matchedVar.sellingPrice || 0),
             stock: Number(matchedVar.stock ?? p.stock ?? 10),

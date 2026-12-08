@@ -25,18 +25,16 @@ import { StatCard } from '../../components/common/StatCard';
 import { DataTable } from '../../components/table/DataTable';
 import { StockBadge } from '../../components/common/StockBadge';
 import { StatusBadge } from '../../components/common/StatusBadge';
-import { FormModal } from '../../components/common/FormModal';
+import { StockAdjustmentModal } from '../../components/inventory/StockAdjustmentModal';
 import { PermissionGuard } from '../../components/auth/PermissionGuard';
 import { PERMISSIONS } from '../../utils/permissions';
 import {
   getInventoryMetrics,
-  getStockMovements,
-  recordStockMovement
+  getStockMovements
 } from '../../firebase/inventoryService';
 import { exportDataToCsv } from '../../firebase/reportService';
 import { formatCurrency, formatDateTime } from '../../utils/formatters';
 import { useNotification } from '../../context/NotificationContext';
-import { usePermissions } from '../../hooks/usePermissions';
 
 export const InventoryPage = () => {
   const [activeTab, setActiveTab] = useState('stock'); // 'stock' | 'batches' | 'movements' | 'suppliers'
@@ -50,14 +48,8 @@ export const InventoryPage = () => {
   // Stock Adjustment Modal
   const [adjustModalOpen, setAdjustModalOpen] = useState(false);
   const [targetVariant, setTargetVariant] = useState(null);
-  const [adjustmentType, setAdjustmentType] = useState('Manual Adjustment');
-  const [adjustmentQty, setAdjustmentQty] = useState('');
-  const [adjustmentReason, setAdjustmentReason] = useState('');
-  const [supplierInput, setSupplierInput] = useState('');
-  const [isAdjusting, setIsAdjusting] = useState(false);
 
   const notify = useNotification();
-  const { currentUser } = usePermissions();
 
   const loadData = async () => {
     setLoading(true);
@@ -79,52 +71,7 @@ export const InventoryPage = () => {
 
   const handleOpenAdjust = (variantItem) => {
     setTargetVariant(variantItem);
-    setAdjustmentType('Purchase');
-    setAdjustmentQty('');
-    setAdjustmentReason('');
-    setSupplierInput(variantItem.supplierName || 'Sri Amman Central Wholesale Distributors');
     setAdjustModalOpen(true);
-  };
-
-  const handleConfirmAdjustment = async (e) => {
-    if (e) e.preventDefault();
-    const qtyChange = Number(adjustmentQty);
-    if (!qtyChange || isNaN(qtyChange)) {
-      notify.error('Invalid Quantity', 'Please enter a valid stock delta number.');
-      return;
-    }
-    if (!adjustmentReason.trim()) {
-      notify.error('Missing Reason', 'Mandatory operational audit reason is required.');
-      return;
-    }
-
-    setIsAdjusting(true);
-    try {
-      await recordStockMovement({
-        productId: targetVariant.productId,
-        productName: targetVariant.productName,
-        variantId: targetVariant.variantId,
-        variantName: targetVariant.variantName,
-        sku: targetVariant.sku,
-        previousQuantity: targetVariant.stock,
-        changedQuantity: qtyChange,
-        movementType: adjustmentType,
-        supplierName: supplierInput.trim() || targetVariant.supplierName,
-        reason: adjustmentReason.trim(),
-        user: currentUser
-      });
-
-      notify.success(
-        'Stock Adjusted Successfully',
-        `${targetVariant.productName} (${targetVariant.variantName}) stock recorded (${qtyChange > 0 ? '+' : ''}${qtyChange}).`
-      );
-      setAdjustModalOpen(false);
-      await loadData();
-    } catch (err) {
-      notify.error('Adjustment Failed', err.message);
-    } finally {
-      setIsAdjusting(false);
-    }
   };
 
   // Export Inventory Excel / CSV Report
@@ -732,86 +679,12 @@ export const InventoryPage = () => {
         )}
       </div>
 
-      {/* Stock Adjustment / Intake / Damage Modal */}
-      <FormModal
+      <StockAdjustmentModal
         isOpen={adjustModalOpen}
         onClose={() => setAdjustModalOpen(false)}
-        title="Record Stock Movement / Adjustment"
-        subtitle={`Intake, manual count, damage, expired, or missing stock for ${targetVariant?.productName} (${targetVariant?.variantName})`}
-        maxWidth="max-w-md"
-        onSubmit={handleConfirmAdjustment}
-        submitLabel="Commit Stock Movement"
-        isSubmitting={isAdjusting}
-      >
-        <form onSubmit={handleConfirmAdjustment} className="space-y-4 text-xs">
-          <div className="p-3 bg-slate-50 border border-slate-200 rounded-xl space-y-1">
-            <div className="flex justify-between">
-              <span className="text-slate-400">Current Stock On Hand:</span>
-              <strong className="text-slate-900 font-mono text-sm">{targetVariant?.stock} units</strong>
-            </div>
-            <div className="flex justify-between">
-              <span className="text-slate-400">SKU Code:</span>
-              <span className="font-mono text-slate-700">{targetVariant?.sku}</span>
-            </div>
-          </div>
-
-          <div>
-            <label className="input-label">Adjustment / Operational Reason Type <span className="text-rose-500">*</span></label>
-            <select
-              value={adjustmentType}
-              onChange={(e) => setAdjustmentType(e.target.value)}
-              className="input-text text-xs font-semibold"
-            >
-              <option value="Purchase">Purchase (Supplier Stock Intake)</option>
-              <option value="Manual Adjustment">Manual Adjustment (Shelf Count Audit)</option>
-              <option value="Damage">Damage (Spoiled or Torn Packet Write-off)</option>
-              <option value="Expired">Expired (Shelf Life Expiry Write-off)</option>
-              <option value="Missing">Missing / Shrinkage (Unaccounted Discrepancy)</option>
-              <option value="Return">Customer Return Intake</option>
-              <option value="Correction">Correction (Barcode / System Mismatch)</option>
-            </select>
-          </div>
-
-          <div>
-            <label className="input-label">Supplier / Source Agency</label>
-            <input
-              type="text"
-              value={supplierInput}
-              onChange={(e) => setSupplierInput(e.target.value)}
-              placeholder="e.g. Virudhunagar Paddy & Rice Traders"
-              className="input-text text-xs"
-            />
-          </div>
-
-          <div>
-            <label className="input-label">
-              Quantity Delta (+ to Add Intake, - to Deduct Loss) <span className="text-rose-500">*</span>
-            </label>
-            <input
-              type="number"
-              required
-              value={adjustmentQty}
-              onChange={(e) => setAdjustmentQty(e.target.value)}
-              placeholder="e.g. +50 for purchase intake, -5 for damage/missing"
-              className="input-text text-xs font-mono font-bold"
-            />
-          </div>
-
-          <div>
-            <label className="input-label">
-              Mandatory Operational Audit Reason <span className="text-rose-500">*</span>
-            </label>
-            <textarea
-              rows={2}
-              required
-              value={adjustmentReason}
-              onChange={(e) => setAdjustmentReason(e.target.value)}
-              placeholder="Provide reason for audit log (e.g. Received fresh shipment batch #B-104 from supplier)..."
-              className="input-text text-xs"
-            />
-          </div>
-        </form>
-      </FormModal>
+        targetVariant={targetVariant}
+        onAdjusted={loadData}
+      />
     </div>
   );
 };

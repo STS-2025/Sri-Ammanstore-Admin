@@ -30,7 +30,7 @@ void main() {
       expect(product.stock, 8);
     });
 
-    test('resolves a barcode stored in options or on the product root', () {
+    test('does not resolve barcodes stored outside variants', () {
       final optionProduct = Product.fromCatalogData(
         {
           'productName': 'Option product',
@@ -47,9 +47,8 @@ void main() {
         barcode,
       );
 
-      expect(optionProduct?.price, 52.25);
-      expect(optionProduct?.stock, 4);
-      expect(rootProduct?.name, 'Root product');
+      expect(optionProduct, isNull);
+      expect(rootProduct, isNull);
     });
 
     test(

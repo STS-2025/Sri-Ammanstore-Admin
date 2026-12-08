@@ -161,8 +161,8 @@ export const OrdersPage = () => {
       header: 'Slot & Distance',
       render: (row) => (
         <div className="text-xs">
-          <span className="text-slate-800 font-medium">{row.deliverySlot}</span>
-          <span className="block text-[11px] text-slate-400 font-mono">~{row.distanceKm} km</span>
+          <span className="text-slate-800 font-medium">{row.delivery.slot}</span>
+          <span className="block text-[11px] text-slate-400 font-mono">~{row.delivery.estimatedDistance || "Nil"} km</span>
         </div>
       )
     },
@@ -331,6 +331,7 @@ export const OrdersPage = () => {
         <div className="flex items-center gap-1.5 pt-2 border-t border-slate-100 overflow-x-auto text-xs">
           {[
             { id: 'ALL', label: 'All Orders' },
+            { id: 'pending', label: 'Pending' },
             { id: 'confirmed', label: 'Confirmed' },
             { id: 'picking', label: 'Picking' },
             { id: 'packed', label: 'Packed' },

@@ -20,7 +20,10 @@ import {
   AlertTriangle,
   CheckCircle2
 } from 'lucide-react';
+import { PermissionGuard } from '../auth/PermissionGuard';
+import { StockAdjustmentModal } from '../inventory/StockAdjustmentModal';
 import { useAuth } from '../../hooks/useAuth';
+import { PERMISSIONS } from '../../utils/permissions';
 import { ROLE_DEFINITIONS, ROLES } from '../../utils/roles';
 import { useNotification } from '../../context/NotificationContext';
 import { getAllProducts } from '../../firebase/productService';
@@ -60,6 +63,7 @@ export const Header = ({
   const [searchIndex, setSearchIndex] = useState([]);
   const [searchLoading, setSearchLoading] = useState(false);
   const [searchOpen, setSearchOpen] = useState(false);
+  const [stockAdjustmentTarget, setStockAdjustmentTarget] = useState(null);
   const dropdownRef = useRef(null);
   const searchRef = useRef(null);
   const navigate = useNavigate();
@@ -108,6 +112,7 @@ export const Header = ({
         });
         const productItems = (products || []).map((product) => {
           const variants = product.variants || [];
+          const primaryVariant = variants[0] || {};
           const identifiers = [...new Set([
             product.hsnCode,
             ...variants.flatMap((v) => [v.barcode, v.sku, v.hsnCode])
@@ -120,14 +125,23 @@ export const Header = ({
             details: {
               pack: variants[0]?.title || variants[0]?.packSize || variants[0]?.name || '',
               localName: product.localName || product.tamilName || product.shortDescription || '',
-              sku: variants[0]?.sku || product.sku || 'N/A',
-              barcodeValue: variants[0]?.barcode || product.barcode || 'N/A',
+              sku: variants[0]?.sku || 'N/A',
+              barcodeValue: variants[0]?.barcode || 'N/A',
               rack: product.rack || product.storage?.rack || product.location?.rack || variants[0]?.rack || 'N/A',
               self: product.self || product.shelf || product.storage?.self || product.storage?.shelf || product.location?.self || variants[0]?.self || 'N/A',
               bin: product.bin || product.storage?.bin || product.location?.bin || variants[0]?.bin || 'N/A',
-              stock: product.totalStock ?? product.stock ?? variants.reduce((total, variant) => total + Number(variant.stock || 0), 0),
+              stock: primaryVariant.stock ?? product.stock ?? product.totalStock ?? variants.reduce((total, variant) => total + Number(variant.stock || 0), 0),
               price: variants[0]?.retailPrice ?? variants[0]?.sellingPrice ?? variants[0]?.price ?? product.price ?? 0,
-              mrp: variants[0]?.mrp ?? variants[0]?.marketPrice ?? ''
+              mrp: variants[0]?.mrp ?? variants[0]?.marketPrice ?? '',
+              stockTarget: {
+                productId: product.id,
+                productName: product.name || 'Unnamed product',
+                variantId: primaryVariant.id || primaryVariant.variantId || primaryVariant.sku || product.id,
+                variantName: primaryVariant.name || primaryVariant.title || primaryVariant.packSize || 'Standard Pack',
+                sku: primaryVariant.sku || 'N/A',
+                stock: Number(primaryVariant.stock ?? product.stock ?? 0),
+                supplierName: primaryVariant.supplierName || product.supplierName || ''
+              }
             },
             searchable: [product.name, product.id, ...identifiers].filter(Boolean).join(' ')
           };
@@ -173,6 +187,18 @@ export const Header = ({
     navigate(result.path);
     setSearchQuery('');
     setSearchOpen(false);
+  };
+
+  const handleOpenStockAdjustment = (result) => {
+    setSearchOpen(false);
+    setStockAdjustmentTarget(result.details.stockTarget);
+  };
+
+  const handleStockAdjusted = (updatedTarget) => {
+    setSearchIndex((current) => current.map((item) => item.id === `product-${updatedTarget.productId}`
+      ? { ...item, details: { ...item.details, stock: updatedTarget.stock, stockTarget: updatedTarget } }
+      : item
+    ));
   };
 
   useEffect(() => {
@@ -254,6 +280,7 @@ export const Header = ({
   };
 
   return (
+    <>
     <header className="sticky top-0 z-50 flex min-w-0 items-center justify-between h-16 px-2.5 sm:px-4 bg-white border-b border-slate-200 md:px-6 shadow-subtle">
       {/* Left: Mobile Menu Toggle & Global Search Trigger */}
       <div className="flex items-center flex-1 max-w-3xl min-w-0 gap-2 sm:gap-3">
@@ -291,7 +318,8 @@ export const Header = ({
               ) : (
                 <div className="max-h-80 overflow-y-auto p-1.5">
                   {searchResults.map((result) => (
-                    <button key={result.id} type="button" onClick={() => handleSearchResultClick(result)} className="flex w-full items-center gap-3 rounded-xl px-3 py-2.5 text-left hover:bg-emerald-50 transition-colors">
+                    <div key={result.id} className="flex w-full items-center gap-2 rounded-xl px-2 py-2 hover:bg-emerald-50 transition-colors">
+                    <button type="button" onClick={() => handleSearchResultClick(result)} className="flex min-w-0 flex-1 items-center gap-3 rounded-lg px-1 py-0.5 text-left">
                       <span className="flex items-center justify-center w-8 h-8 rounded-lg shrink-0 bg-slate-100">
                         {result.type === 'product' ? <Package className="w-4 h-4 text-emerald-600" /> : <Users className="w-4 h-4 text-purple-600" />}
                       </span>
@@ -315,14 +343,29 @@ export const Header = ({
                           </span>
                         )}
                       </span>
-                      {result.type === 'product' && (
-                        <span className="flex-col items-end hidden gap-1 sm:flex shrink-0">
-                          <strong className="text-xs text-slate-800">₹{Number(result.details.price || 0).toFixed(2)}</strong>
-                          <span className="rounded bg-emerald-100 px-1.5 py-0.5 text-[10px] font-bold text-emerald-700">Stock: {result.details.stock}</span>
-                        </span>
+                      {result.type !== 'product' && (
+                        <span className="shrink-0 rounded-full bg-slate-100 px-2 py-0.5 text-[10px] font-semibold text-slate-500">{result.source}</span>
                       )}
-                      <span className="shrink-0 rounded-full bg-slate-100 px-2 py-0.5 text-[10px] font-semibold text-slate-500">{result.source}</span>
                     </button>
+                    {result.type === 'product' && (
+                      <span className="flex shrink-0 flex-col gap-1">
+                        <strong className="text-xs text-slate-800 mt-11">{'\u20B9'}{Number(result.details.price || 0).toFixed(2)}</strong>
+                        <span className="flex items-center justify-end gap-1">
+                          <span className="rounded bg-emerald-100 px-1.5 py-0.5 text-[10px] font-bold text-emerald-700">Stock: {result.details.stock}</span>
+                          <span className="rounded-full bg-slate-100 px-2 py-0.5 text-[10px] font-semibold text-slate-500">{result.source}</span>
+                        </span>
+                        <PermissionGuard permission={PERMISSIONS.INVENTORY_ADJUST}>
+                          <button
+                            type="button"
+                            onClick={() => handleOpenStockAdjustment(result)}
+                            className="rounded-lg border border-emerald-200 bg-white px-2 py-1 text-[10px] font-semibold text-emerald-800 hover:bg-emerald-100"
+                          >
+                            Stock Adjust
+                          </button>
+                        </PermissionGuard>
+                      </span>
+                    )}
+                    </div>
                   ))}
                 </div>
               )}
@@ -636,5 +679,12 @@ export const Header = ({
         </div>
       </div>
     </header>
+    <StockAdjustmentModal
+      isOpen={Boolean(stockAdjustmentTarget)}
+      targetVariant={stockAdjustmentTarget}
+      onClose={() => setStockAdjustmentTarget(null)}
+      onAdjusted={handleStockAdjusted}
+    />
+    </>
   );
 };

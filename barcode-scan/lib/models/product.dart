@@ -1,5 +1,13 @@
 import 'package:cloud_firestore/cloud_firestore.dart';
 
+Map<String, dynamic> _primaryVariant(dynamic rawVariants) {
+  if (rawVariants is! List) return {};
+  for (final candidate in rawVariants) {
+    if (candidate is Map) return Map<String, dynamic>.from(candidate);
+  }
+  return {};
+}
+
 class Product {
   final String id;
   final String barcode;
@@ -23,14 +31,16 @@ class Product {
 
   factory Product.fromFirestore(DocumentSnapshot doc) {
     final data = doc.data() as Map<String, dynamic>? ?? {};
+    final variant = _primaryVariant(data['variants']);
+    final images = data['imageUrls'] is List ? data['imageUrls'] as List : const [];
     return Product(
       id: doc.id,
-      barcode: data['barcode']?.toString() ?? '',
+      barcode: variant['barcode']?.toString() ?? '',
       name: data['name']?.toString() ?? data['productName']?.toString() ?? 'Unnamed Product',
-      price: (data['price'] ?? data['sellingPrice'] ?? 0.0).toDouble(),
-      stock: (data['stock'] ?? data['availableStock'] ?? 0).toInt(),
-      sku: data['sku']?.toString() ?? doc.id,
-      imageUrl: data['imageUrl']?.toString() ?? data['image']?.toString(),
+      price: ((variant['sellingPrice'] ?? variant['price'] ?? 0.0) as num).toDouble(),
+      stock: ((variant['stock'] ?? 0) as num).toInt(),
+      sku: variant['sku']?.toString() ?? doc.id,
+      imageUrl: images.isNotEmpty ? images[0]?.toString() : null,
       storeId: data['storeId']?.toString() ?? 'STORE_001',
     );
   }
@@ -41,12 +51,7 @@ class Product {
     String barcode,
   ) {
     final variants = data['variants'];
-    final options = data['options'];
-    final candidates = variants is List
-        ? variants
-        : options is List
-        ? options
-        : const [];
+    final candidates = variants is List ? variants : const [];
 
     Map<String, dynamic>? matchedVariant;
     for (final candidate in candidates) {
@@ -59,19 +64,14 @@ class Product {
       }
     }
 
-    final bool rootBarcodeMatches =
-        data['barcode']?.toString().trim() == barcode;
-    if (matchedVariant == null && !rootBarcodeMatches) return null;
+    if (matchedVariant == null) return null;
 
-    final variant = matchedVariant ?? const <String, dynamic>{};
+    final variant = matchedVariant;
     final dynamic priceValue =
         variant['sellingPrice'] ??
         variant['price'] ??
-        data['sellingPrice'] ??
-        data['price'] ??
         0.0;
-    final dynamic stockValue =
-        variant['stock'] ?? data['stock'] ?? data['availableStock'] ?? 0;
+    final dynamic stockValue = variant['stock'] ?? 0;
     final double price = priceValue is num
         ? priceValue.toDouble()
         : double.tryParse(priceValue.toString()) ?? 0.0;
@@ -88,21 +88,25 @@ class Product {
           'Unnamed Product',
       price: price,
       stock: stock,
-      sku: variant['sku']?.toString() ?? data['sku']?.toString() ?? docId,
-      imageUrl: data['imageUrl']?.toString() ?? data['image']?.toString(),
+      sku: variant['sku']?.toString() ?? docId,
+      imageUrl: data['imageUrls'] is List && (data['imageUrls'] as List).isNotEmpty
+          ? (data['imageUrls'] as List)[0]?.toString()
+          : null,
       storeId: data['storeId']?.toString() ?? 'STORE_001',
     );
   }
 
   factory Product.fromJson(Map<String, dynamic> json, String docId) {
+    final variant = _primaryVariant(json['variants']);
+    final images = json['imageUrls'] is List ? json['imageUrls'] as List : const [];
     return Product(
       id: docId,
-      barcode: json['barcode']?.toString() ?? '',
+      barcode: variant['barcode']?.toString() ?? '',
       name: json['name']?.toString() ?? 'Unnamed Product',
-      price: (json['price'] ?? 0.0).toDouble(),
-      stock: (json['stock'] ?? 0).toInt(),
-      sku: json['sku']?.toString() ?? docId,
-      imageUrl: json['imageUrl']?.toString(),
+      price: ((variant['sellingPrice'] ?? variant['price'] ?? 0.0) as num).toDouble(),
+      stock: ((variant['stock'] ?? 0) as num).toInt(),
+      sku: variant['sku']?.toString() ?? docId,
+      imageUrl: images.isNotEmpty ? images[0]?.toString() : null,
       storeId: json['storeId']?.toString() ?? 'STORE_001',
     );
   }

@@ -200,7 +200,7 @@ export const ProductsPage = () => {
         context.drawImage(image, 0, 0, canvas.width, canvas.height);
         for (const quality of [0.8, 0.65, 0.5, 0.35]) {
           const blob = await new Promise((resolve) => canvas.toBlob(resolve, 'image/jpeg', quality));
-          // The data URL is repeated in imageUrl/frontImageUrl/imageUrls fields.
+          // Keep uploaded image data small enough for Firestore's per-document size limit.
           // Keep each image small enough for Firestore's per-document size limit.
           if (blob && blob.size <= 85_000) return blob;
         }
@@ -282,12 +282,11 @@ export const ProductsPage = () => {
             const imageFile = pair[side];
             if (!imageFile) continue;
             const imageUrl = await fileToImportDataUrl(imageFile);
-            if (side === 'front') {
-              productData.frontImageUrl = imageUrl;
-              productData.imageUrl = imageUrl;
-            } else {
-              productData.backImageUrl = imageUrl;
-            }
+            const imageIndex = side === 'front' ? 0 : 1;
+            const imageUrls = Array.isArray(productData.imageUrls) ? [...productData.imageUrls] : [];
+            while (imageUrls.length <= imageIndex) imageUrls.push(null);
+            imageUrls[imageIndex] = imageUrl;
+            productData.imageUrls = imageUrls;
           }
         }
         await createProduct(productData, currentUser, { requireRemote: true });
@@ -368,9 +367,9 @@ export const ProductsPage = () => {
       render: (row) => (
         <div className="flex items-center gap-3">
           <div className="flex items-center justify-center w-12 h-12 overflow-hidden border rounded-xl bg-slate-100 border-slate-200 shrink-0">
-            {row.imageUrl || row.frontImageUrl || (Array.isArray(row.imageUrls) ? row.imageUrls[0] : null) ? (
+            {row.imageUrls?.[0] ? (
               <img
-                src={row.imageUrl || row.frontImageUrl || row.imageUrls[0]}
+                src={row.imageUrls[0]}
                 alt={row.name}
                 className="object-cover w-full h-full"
               />

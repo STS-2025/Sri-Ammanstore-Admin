@@ -191,8 +191,8 @@ export const groupProductImportRows = (rows, categories = [], brands = []) => {
         isNew: asBoolean(row.isNew, 'isNew', row.__rowNumber),
         isOffer: asBoolean(row.isOffer, 'isOffer', row.__rowNumber),
         rankingScore: asNumber(row.rankingScore, 'rankingScore', row.__rowNumber, 0),
-        frontImageUrl: row.frontImageUrl, imageUrl: row.frontImageUrl,
-        backImageUrl: row.backImageUrl, videoUrl: row.videoUrl, variants: []
+        imageUrls: [row.frontImageUrl, row.backImageUrl].filter((image, index, images) => image || index < images.length - 1),
+        videoUrl: row.videoUrl, variants: []
       });
     }
     const product = grouped.get(productKey);

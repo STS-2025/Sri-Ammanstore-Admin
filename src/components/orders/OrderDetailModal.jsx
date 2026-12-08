@@ -15,12 +15,14 @@ import {
   RotateCcw,
   IndianRupee,
   Calendar,
+  Compass,
   X
 } from 'lucide-react';
 import { StatusBadge } from '../common/StatusBadge';
 import { OrderTimeline } from '../common/OrderTimeline';
 import { formatCurrency, formatDateTime } from '../../utils/formatters';
 import { updateOrderStatus } from '../../firebase/orderService';
+import { getActivePackingStaffProfiles } from '../../firebase/authService';
 import { useNotification } from '../../context/NotificationContext';
 import { usePermissions } from '../../hooks/usePermissions';
 
@@ -36,9 +38,15 @@ export const OrderDetailModal = ({
 }) => {
   const [statusReason, setStatusReason] = useState('');
   const [isUpdating, setIsUpdating] = useState(false);
+  const [mapOrderId, setMapOrderId] = useState(null);
+  const [isPickerDialogOpen, setIsPickerDialogOpen] = useState(false);
+  const [packingStaff, setPackingStaff] = useState([]);
+  const [selectedPickerId, setSelectedPickerId] = useState('');
+  const [isLoadingPackingStaff, setIsLoadingPackingStaff] = useState(false);
 
   const notify = useNotification();
-  const { currentUser, can } = usePermissions();
+  const { currentUser, can, isStoreManager, userRole } = usePermissions();
+  const actionUser = currentUser ? { ...currentUser, role: currentUser.role || userRole } : null;
 
   if (!isOpen || !order) return null;
 
@@ -52,11 +60,59 @@ export const OrderDetailModal = ({
         : 0
   ));
   const balanceAmount = Number(order.balanceDue ?? Math.max(0, orderTotal - paidAmount));
+  const isMapOpen = mapOrderId === order.id;
+  const deliveryAddress = order.deliveryAddress || {};
+  const addressCoordinates = `${deliveryAddress.landmark || ''} ${deliveryAddress.addressLine || ''}`
+    .match(/(-?\d{1,2}(?:\.\d+)?)\s*[,/]\s*(-?\d{1,3}(?:\.\d+)?)/);
+  const latitude = Number(deliveryAddress.lat ?? deliveryAddress.latitude ?? addressCoordinates?.[1]);
+  const longitude = Number(deliveryAddress.lng ?? deliveryAddress.lon ?? deliveryAddress.longitude ?? addressCoordinates?.[2]);
+  const hasCoordinates = Number.isFinite(latitude) && Number.isFinite(longitude)
+    && latitude >= -90 && latitude <= 90 && longitude >= -180 && longitude <= 180
+    && !(latitude === 0 && longitude === 0);
+  const destination = hasCoordinates
+    ? `${latitude},${longitude}`
+    : [
+        deliveryAddress.addressLine,
+        deliveryAddress.landmark,
+        deliveryAddress.locality,
+        deliveryAddress.pincode,
+        'Coimbatore, Tamil Nadu, India'
+      ].filter(Boolean).join(', ');
+  const mapSearch = hasCoordinates
+    ? `${latitude}, ${longitude}`
+    : destination;
+  let storeAddress = '142, Cross Cut Road, Gandhipuram, Coimbatore - 641012, Tamil Nadu';
+  let storeLatitude = 11.017;
+  let storeLongitude = 76.966;
+  try {
+    const savedSettings = JSON.parse(localStorage.getItem('grocery_admin_business_settings_v5') || '{}');
+    storeAddress = savedSettings.storeAddress || storeAddress;
+    const configuredLatitude = savedSettings.storeLatitude === '' ? NaN : Number(savedSettings.storeLatitude);
+    const configuredLongitude = savedSettings.storeLongitude === '' ? NaN : Number(savedSettings.storeLongitude);
+    if (
+      Number.isFinite(configuredLatitude) && configuredLatitude >= -90 && configuredLatitude <= 90 &&
+      Number.isFinite(configuredLongitude) && configuredLongitude >= -180 && configuredLongitude <= 180 &&
+      !(configuredLatitude === 0 && configuredLongitude === 0)
+    ) {
+      storeLatitude = configuredLatitude;
+      storeLongitude = configuredLongitude;
+    }
+  } catch (error) {
+    // Keep the configured default if saved settings are unavailable or invalid.
+  }
+  const northSouthKm = (latitude - storeLatitude) * 111.32;
+  const eastWestKm = (longitude - storeLongitude) * 111.32 * Math.cos(((latitude + storeLatitude) / 2) * Math.PI / 180);
+  const deliveryDirection = hasCoordinates
+    ? Math.abs(northSouthKm) >= Math.abs(eastWestKm)
+      ? northSouthKm >= 0 ? 'North' : 'South'
+      : eastWestKm >= 0 ? 'East' : 'West'
+    : null;
+  const mapEmbedUrl = `https://maps.google.com/maps?saddr=${encodeURIComponent(storeAddress)}&daddr=${encodeURIComponent(destination)}&output=embed`;
 
   const handleAdvanceStatus = async (nextStatus) => {
     setIsUpdating(true);
     try {
-      const updated = await updateOrderStatus(order.id, nextStatus, statusReason, currentUser);
+      const updated = await updateOrderStatus(order.id, nextStatus, statusReason, actionUser);
       notify.success('Order Status Advanced', `Order is now marked as "${nextStatus}".`);
       setStatusReason('');
       if (onOrderUpdated) onOrderUpdated(updated);
@@ -67,9 +123,45 @@ export const OrderDetailModal = ({
     }
   };
 
+  const openPickerAssignment = async () => {
+    setIsPickerDialogOpen(true);
+    setIsLoadingPackingStaff(true);
+    try {
+      const staff = await getActivePackingStaffProfiles();
+      setPackingStaff(staff);
+      setSelectedPickerId(staff[0]?.uid || '');
+    } catch (err) {
+      setIsPickerDialogOpen(false);
+      notify.error('Unable to Load Packing Staff', err.message);
+    } finally {
+      setIsLoadingPackingStaff(false);
+    }
+  };
+
+  const handleAssignPicker = async () => {
+    const selectedPicker = packingStaff.find((staff) => staff.uid === selectedPickerId);
+    if (!selectedPicker) {
+      notify.error('Select Packing Staff', 'Choose an active packing and fulfillment staff member to continue.');
+      return;
+    }
+
+    setIsUpdating(true);
+    try {
+      const updated = await updateOrderStatus(order.id, 'picking', statusReason, actionUser, selectedPicker);
+      notify.success('Picking Work Assigned', `${selectedPicker.displayName || selectedPicker.email} is assigned to this order.`);
+      setStatusReason('');
+      setIsPickerDialogOpen(false);
+      if (onOrderUpdated) onOrderUpdated(updated);
+    } catch (err) {
+      notify.error('Picking Assignment Failed', err.message);
+    } finally {
+      setIsUpdating(false);
+    }
+  };
+
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-900/60 backdrop-blur-sm animate-in fade-in">
-      <div className="w-full max-w-4xl max-h-[92vh] flex flex-col bg-white rounded-2xl shadow-modal border border-slate-200 overflow-hidden">
+      <div className="relative w-full max-w-4xl max-h-[92vh] flex flex-col bg-white rounded-2xl shadow-modal border border-slate-200 overflow-hidden">
         {/* Header */}
         <div className="flex items-center justify-between px-6 py-4 border-b border-slate-100 bg-slate-50/60">
           <div className="flex items-center gap-3">
@@ -160,28 +252,56 @@ export const OrderDetailModal = ({
                 )}
                 <div className="flex items-center gap-2 text-slate-600 font-mono mt-1">
                   <Phone className="w-3.5 h-3.5 text-slate-400" />
-                  <span>{order.customerPhone}</span>
+                  <span>{order.phone}</span>
                 </div>
               </div>
 
               {!isManualOrder && <div className="flex items-start gap-2 text-slate-600 pt-1 border-t border-slate-100">
                 <MapPin className="w-3.5 h-3.5 text-slate-400 shrink-0 mt-0.5" />
-                <p className="leading-relaxed">
-                  {order.deliveryAddress?.addressLine},<br />
-                  Landmark: {order.deliveryAddress?.landmark}<br />
-                  Locality: <strong>{order.deliveryAddress?.locality}</strong> (PIN: {order.deliveryAddress?.pincode})
-                </p>
+                <div className="min-w-0 leading-relaxed">
+                  <p>Area/Street: {deliveryAddress.addressLine}</p>
+                  <p>Landmark: {deliveryAddress.landmark || '—'}</p>
+                  <p>City: <strong>{deliveryAddress.locality}</strong> (PIN: {deliveryAddress.pincode})</p>
+                  <p className="mt-1 font-mono text-[10px] text-slate-500">
+                    Lat: {hasCoordinates ? latitude : 'Not provided'} <span className="px-1">·</span>
+                    Lng: {hasCoordinates ? longitude : 'Not provided'}
+                  </p>
+                </div>
               </div>}
+
+              {!isManualOrder && (
+                <div className="flex items-center justify-between gap-2 rounded-lg bg-indigo-50 px-2.5 py-2 text-[11px]">
+                  <span className="flex items-center gap-1.5 text-slate-600">
+                    <Compass className="w-3.5 h-3.5 text-indigo-600" />
+                    Direction from store
+                  </span>
+                  <span className="font-bold text-indigo-800">
+                    {deliveryDirection ? `${deliveryDirection} Zone` : 'Coordinates unavailable'}
+                  </span>
+                </div>
+              )}
 
               {isManualOrder ? (
                 <div className="p-2.5 bg-emerald-50 rounded-lg text-emerald-800 font-mono text-[11px]">
                   Counter POS sale
                 </div>
               ) : (
-                <div className="p-2.5 bg-slate-50 rounded-lg text-slate-500 font-mono text-[11px] flex justify-between">
-                  <span>Slot: {order.deliverySlot}</span>
-                  <span>Distance: ~{order.distanceKm} km</span>
-                </div>
+                <>
+                  <div className="bg-slate-50 rounded-lg text-slate-500 font-mono text-[11px] flex justify-between">
+                    <span>Slot: {order.delivery.slot}</span>
+                  </div>
+                  <div className="bg-slate-50 rounded-lg text-slate-500 font-mono text-[11px] flex justify-between">
+                    <span>Distance: ~{order.delivery.estimatedDistance} km</span>
+                    <button
+                      type="button"
+                      onClick={() => setMapOrderId(order.id)}
+                      className="flex text-[12px] btn-primary h-5"
+                      aria-label="Show delivery location on map"
+                    >
+                      Directions
+                    </button>
+                  </div>
+                </>
               )}
             </div>
 
@@ -311,10 +431,10 @@ export const OrderDetailModal = ({
                 </button>
               )}
 
-              {order.status === 'confirmed' && (
+              {order.status === 'confirmed' && isStoreManager && (
                 <button
                   disabled={isUpdating}
-                  onClick={() => handleAdvanceStatus('picking')}
+                  onClick={openPickerAssignment}
                   className="btn-primary"
                 >
                   <PackageCheck className="w-3.5 h-3.5" />
@@ -323,14 +443,21 @@ export const OrderDetailModal = ({
               )}
 
               {order.status === 'picking' && (
-                <button
-                  disabled={isUpdating}
-                  onClick={() => handleAdvanceStatus('packed')}
-                  className="btn-primary"
-                >
-                  <CheckCircle2 className="w-3.5 h-3.5" />
-                  <span>Mark All Items Packed & Bagged</span>
-                </button>
+                <>
+                  {order.assignedPickerName && (
+                    <span className="rounded-lg border border-indigo-200 bg-indigo-50 px-3 py-2 text-indigo-800">
+                      Picking assigned to <strong>{order.assignedPickerName}</strong>
+                    </span>
+                  )}
+                  <button
+                    disabled={isUpdating}
+                    onClick={() => handleAdvanceStatus('packed')}
+                    className="btn-primary"
+                  >
+                    <CheckCircle2 className="w-3.5 h-3.5" />
+                    <span>Mark All Items Packed & Bagged</span>
+                  </button>
+                </>
               )}
 
               {order.status === 'packed' && (
@@ -379,6 +506,81 @@ export const OrderDetailModal = ({
             </div>
           </div>}
         </div>
+
+        {isPickerDialogOpen && (
+          <div className="absolute inset-0 z-30 flex items-center justify-center bg-slate-900/50 p-4" role="dialog" aria-modal="true" aria-labelledby="picker-assignment-title">
+            <div className="w-full max-w-md rounded-2xl border border-slate-200 bg-white p-5 shadow-2xl">
+              <div className="mb-4">
+                <h4 id="picker-assignment-title" className="text-base font-bold text-slate-900">Assign Picking Work</h4>
+                <p className="mt-1 text-xs text-slate-500">Choose an active Packing &amp; Fulfillment staff member. The order will move to Picking after assignment.</p>
+              </div>
+
+              {isLoadingPackingStaff ? (
+                <p className="py-5 text-center text-sm text-slate-500">Loading available staff…</p>
+              ) : packingStaff.length ? (
+                <label className="block space-y-1.5 text-xs font-semibold text-slate-700">
+                  Packing &amp; Fulfillment Staff
+                  <select
+                    value={selectedPickerId}
+                    onChange={(event) => setSelectedPickerId(event.target.value)}
+                    className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2.5 text-sm font-normal text-slate-900 outline-none focus:border-indigo-500 focus:ring-2 focus:ring-indigo-100"
+                  >
+                    {packingStaff.map((staff) => (
+                      <option key={staff.uid} value={staff.uid}>
+                        {staff.displayName || staff.email}{staff.email && staff.displayName ? ` · ${staff.email}` : ''}
+                      </option>
+                    ))}
+                  </select>
+                </label>
+              ) : (
+                <p className="rounded-lg bg-amber-50 p-3 text-sm text-amber-800">No active Packing &amp; Fulfillment staff accounts are available. The order remains confirmed.</p>
+              )}
+
+              <div className="mt-5 flex justify-end gap-2">
+                <button
+                  type="button"
+                  disabled={isUpdating}
+                  onClick={() => setIsPickerDialogOpen(false)}
+                  className="btn-secondary"
+                >Cancel</button>
+                <button
+                  type="button"
+                  disabled={isLoadingPackingStaff || !packingStaff.length || !selectedPickerId || isUpdating}
+                  onClick={handleAssignPicker}
+                  className="btn-primary disabled:cursor-not-allowed disabled:opacity-50"
+                >{isUpdating ? 'Assigning…' : 'Assign & Start Picking'}</button>
+              </div>
+            </div>
+          </div>
+        )}
+
+        {isMapOpen && (
+          <div className="absolute inset-0 z-20 flex flex-col bg-white" role="dialog" aria-modal="true" aria-label="Delivery location map">
+            <div className="flex items-center justify-between gap-4 px-5 py-3 border-b border-slate-200 bg-white">
+              <div className="min-w-0">
+                <h4 className="text-sm font-bold text-slate-900">Store to Delivery Route</h4>
+                <p className="text-xs text-slate-500 truncate">
+                  From {storeAddress} to {hasCoordinates ? `Lat ${latitude}, Lng ${longitude}` : mapSearch}
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setMapOrderId(null)}
+                className="shrink-0 p-2 text-slate-500 hover:text-slate-800 rounded-lg hover:bg-slate-100"
+                aria-label="Return to order details"
+              >
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+            <iframe
+              title={`Route from ${storeAddress} to order ${order.orderNumber}`}
+              src={mapEmbedUrl}
+              className="w-full flex-1 border-0"
+              loading="lazy"
+              referrerPolicy="no-referrer-when-downgrade"
+            />
+          </div>
+        )}
       </div>
     </div>
   );

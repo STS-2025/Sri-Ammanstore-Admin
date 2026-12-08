@@ -490,9 +490,9 @@ export const ProductRankingPage = () => {
                   </span>
 
                   <div className="w-12 h-12 rounded-xl bg-slate-100 overflow-hidden shrink-0 border border-slate-200">
-                    {product.imageUrl || product.frontImageUrl ? (
+                    {product.imageUrls?.[0] ? (
                       <img
-                        src={product.imageUrl || product.frontImageUrl}
+                        src={product.imageUrls[0]}
                         alt={product.name}
                         className="w-full h-full object-cover"
                       />

@@ -180,7 +180,7 @@ export const DashboardCharts = ({ products = [], orders = [] }) => {
           id: key,
           name,
           variant,
-          image: product?.imageUrl || product?.frontImageUrl || product?.image || '',
+          image: product?.imageUrls?.[0] || '',
           soldQty: 0,
           revenue: 0,
           orderIds: new Set(),
@@ -261,7 +261,7 @@ export const DashboardCharts = ({ products = [], orders = [] }) => {
         mrp,
         sellingPrice,
         discount: `${Math.round(((mrp - sellingPrice) / mrp) * 100)}% OFF`,
-        image: product.imageUrl || product.frontImageUrl || product.image || ''
+        image: product.imageUrls?.[0] || ''
       }];
     });
   }).slice(0, 4);

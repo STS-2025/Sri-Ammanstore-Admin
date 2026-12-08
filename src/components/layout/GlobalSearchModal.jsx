@@ -58,8 +58,8 @@ export const GlobalSearchModal = ({ isOpen, onClose }) => {
             details: {
               pack: p.variants?.[0]?.title || p.variants?.[0]?.packSize || p.variants?.[0]?.name || '',
               localName: p.localName || p.tamilName || p.shortDescription || '',
-              sku: p.variants?.[0]?.sku || p.sku || 'N/A',
-              barcodeValue: p.variants?.[0]?.barcode || p.barcode || 'N/A',
+              sku: p.variants?.[0]?.sku || 'N/A',
+              barcodeValue: p.variants?.[0]?.barcode || 'N/A',
               rack: p.rack || p.storage?.rack || p.location?.rack || p.variants?.[0]?.rack || 'N/A',
               self: p.self || p.shelf || p.storage?.self || p.storage?.shelf || p.location?.self || p.variants?.[0]?.self || 'N/A',
               bin: p.bin || p.storage?.bin || p.location?.bin || p.variants?.[0]?.bin || 'N/A',
