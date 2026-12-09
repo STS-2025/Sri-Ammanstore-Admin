@@ -2,6 +2,10 @@
 @tailwind components;
 @tailwind utilities;
 
+.delivery-otp-recaptcha .grecaptcha-badge {
+  visibility: hidden;
+}
+
 @layer base {
   :root {
     --color-primary: #15803d;

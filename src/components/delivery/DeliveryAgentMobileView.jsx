@@ -218,7 +218,7 @@ export const DeliveryAgentMobileView = ({
 
   return (
     <>
-    <div id="delivery-otp-recaptcha" className="fixed bottom-0 right-0 z-[100]" />
+    <div id="delivery-otp-recaptcha" className="delivery-otp-recaptcha fixed bottom-0 right-0 z-[100]" />
     <div className="max-w-md mx-auto bg-slate-100 min-h-screen pb-16 shadow-2xl border-x border-slate-200">
       {/* Top Mobile Bar */}
       <div className="bg-slate-900 text-white p-4 sticky top-16 z-20 shadow-md">
@@ -568,6 +568,13 @@ export const DeliveryAgentMobileView = ({
                   className="shrink-0 rounded-lg border border-blue-300 bg-white px-2.5 py-1.5 text-[10px] font-bold text-blue-800 disabled:opacity-50"
                 >{otpSent ? 'Resend OTP' : 'Send OTP'}</button>
               </div>
+              <p className="text-[10px] text-slate-500">
+                This site is protected by reCAPTCHA. The Google{' '}
+                <a className="underline" href="https://policies.google.com/privacy" target="_blank" rel="noreferrer">Privacy Policy</a>{' '}
+                and{' '}
+                <a className="underline" href="https://policies.google.com/terms" target="_blank" rel="noreferrer">Terms of Service</a>{' '}
+                apply.
+              </p>
 
               {/* Customer OTP */}
               <div>

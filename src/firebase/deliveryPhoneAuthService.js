@@ -52,6 +52,19 @@ const formatToE164 = (value) => {
   throw new Error('Enter a valid customer phone number with its country code.');
 };
 
+const getPhoneAuthError = (error) => {
+  if (error?.code === 'auth/unauthorized-domain') {
+    return new Error(`This site (${window.location.hostname}) is not authorized for Firebase Phone Auth. Add it under Firebase Authentication → Settings → Authorized domains.`);
+  }
+  if (['auth/invalid-app-credential', 'auth/captcha-check-failed'].includes(error?.code)) {
+    return new Error('Firebase could not verify this app for phone OTP. Check the Firebase Phone Auth reCAPTCHA configuration and authorized domain, then try again.');
+  }
+  if (error?.code === 'auth/operation-not-allowed') {
+    return new Error('Phone sign-in is disabled for this Firebase project. Enable the Phone provider in Firebase Authentication.');
+  }
+  return error;
+};
+
 export const sendDeliveryPhoneOtp = async (phoneNumber, recaptchaContainerId) => {
   if (!isFirebaseConfigured) throw new Error('Firebase Phone Auth is not configured.');
   await closeSession();
@@ -68,14 +81,15 @@ export const sendDeliveryPhoneOtp = async (phoneNumber, recaptchaContainerId) =>
       connectAuthEmulator(auth, 'http://localhost:9099', { disableWarnings: true });
     }
     phoneAuthSession = { app, auth, verifier: null, host, confirmation: null };
-    const verifier = new RecaptchaVerifier(auth, recaptchaContainerId, { size: 'invisible' });
+    const verifier = new RecaptchaVerifier(auth, recaptchaContainerId, { size: 'invisible', badge: 'inline' });
     phoneAuthSession.verifier = verifier;
+    await verifier.render();
     const confirmation = await signInWithPhoneNumber(auth, formatToE164(phoneNumber), verifier);
     phoneAuthSession.confirmation = confirmation;
     return { phoneNumber: formatToE164(phoneNumber) };
   } catch (error) {
     await closeSession();
-    throw error;
+    throw getPhoneAuthError(error);
   }
 };
 
