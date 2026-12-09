@@ -70,6 +70,13 @@ export const Header = ({
   const location = useLocation();
   const notify = useNotification();
   const isManualOrderPage = location.pathname === '/orders/create-manual-order';
+  const currentUserName =
+    userProfile?.displayName ||
+    userProfile?.name ||
+    userProfile?.fullName ||
+    currentUser?.displayName ||
+    currentUser?.email?.split('@')[0] ||
+    'Staff Member';
 
   const currentRoleDef = ROLE_DEFINITIONS[userRole] || {
     name: 'Operator',
@@ -81,8 +88,13 @@ export const Header = ({
     userRole === ROLES.SUPER_ADMIN ||
     currentUser?.role === ROLES.SUPER_ADMIN ||
     userProfile?.role === ROLES.SUPER_ADMIN;
+  const isPackingStaff = userRole === ROLES.PACKING_STAFF && !isSuperAdminUser;
 
   useEffect(() => {
+    if (isPackingStaff) {
+      setSearchIndex([]);
+      return undefined;
+    }
     let cancelled = false;
     const loadSearchIndex = async () => {
       setSearchLoading(true);
@@ -156,7 +168,7 @@ export const Header = ({
     };
     loadSearchIndex();
     return () => { cancelled = true; };
-  }, []);
+  }, [isPackingStaff]);
 
   useEffect(() => {
     const handleSearchOutsideClick = (event) => {
@@ -202,6 +214,10 @@ export const Header = ({
   };
 
   useEffect(() => {
+    if (isPackingStaff) {
+      setAlerts([]);
+      return undefined;
+    }
     const loadAlerts = async () => {
       try {
         const [products, orders] = await Promise.all([
@@ -244,7 +260,7 @@ export const Header = ({
     };
 
     loadAlerts();
-  }, []);
+  }, [isPackingStaff]);
 
   // Close dropdowns on outside click
   useEffect(() => {
@@ -293,7 +309,7 @@ export const Header = ({
         </button>
 
         {/* Inline global search */}
-        <div className="relative flex-1 max-w-xl min-w-0" ref={searchRef}>
+        <div className={`relative flex-1 max-w-xl min-w-0 ${isPackingStaff ? 'hidden' : ''}`} ref={searchRef}>
           <div className={`min-w-0 flex items-center gap-2 px-2.5 sm:px-3.5 py-2 text-xs bg-slate-100 text-slate-600 rounded-xl border transition-all ${searchOpen ? 'border-emerald-400 ring-2 ring-emerald-100 bg-white' : 'border-slate-200/80 hover:bg-slate-200/70'}`}>
             <Search className={`w-4 h-4 shrink-0 ${searchOpen ? 'text-emerald-700' : 'text-slate-400'}`} />
             <input
@@ -387,14 +403,16 @@ export const Header = ({
         </button>}
 
         {/* Quick Barcode Scanner Button */}
-        <button
-          onClick={onOpenBarcodeScanner}
-          className="hidden sm:inline-flex items-center gap-1.5 px-3 py-2 text-xs font-semibold text-emerald-800 bg-emerald-50 hover:bg-emerald-100 border border-emerald-200 rounded-xl transition-colors shrink-0"
-          title="Open Barcode Scanner"
-        >
-          <Barcode className="w-4 h-4 text-emerald-600" />
-          <span>Barcode</span>
-        </button>
+        {!isPackingStaff && (
+          <button
+            onClick={onOpenBarcodeScanner}
+            className="hidden sm:inline-flex items-center gap-1.5 px-3 py-2 text-xs font-semibold text-emerald-800 bg-emerald-50 hover:bg-emerald-100 border border-emerald-200 rounded-xl transition-colors shrink-0"
+            title="Open Barcode Scanner"
+          >
+            <Barcode className="w-4 h-4 text-emerald-600" />
+            <span>Barcode</span>
+          </button>
+        )}
       </div>
 
       {/* Right: Operational Status, Role Switcher, Alerts, Profile */}
@@ -409,7 +427,7 @@ export const Header = ({
         )}
 
         {/* Role Indicator / Switcher Pill */}
-        <div className="relative hidden sm:block">
+        <div className={`relative hidden sm:block ${isPackingStaff ? '!hidden' : ''}`}>
           {isSuperAdminUser ? (
             <>
               <button
@@ -529,10 +547,10 @@ export const Header = ({
             className="flex items-center gap-2 p-1.5 rounded-xl hover:bg-slate-100 transition-colors"
           >
             <div className="flex items-center justify-center w-8 h-8 text-xs font-bold text-white shadow-sm rounded-xl bg-emerald-800">
-              {currentUser?.displayName ? currentUser.displayName.charAt(0) : 'A'}
+              {currentUserName.charAt(0).toUpperCase()}
             </div>
             <span className="hidden md:inline-block text-xs font-semibold text-slate-800 max-w-[120px] truncate text-left">
-              {currentUser?.displayName || 'Admin'}
+              {currentUserName}
             </span>
           </button>
 
@@ -540,7 +558,7 @@ export const Header = ({
             <div className="absolute right-0 z-50 w-56 py-2 mt-2 bg-white border rounded-2xl shadow-dropdown border-slate-200 animate-in fade-in zoom-in-95">
               <div className="px-4 py-2 border-b border-slate-100">
                 <p className="text-xs font-bold truncate text-slate-900">
-                  {currentUser?.displayName || 'Sri Amman Admin'}
+                  {currentUserName}
                 </p>
                 <p className="text-[11px] text-slate-400 truncate font-mono">
                   {currentUser?.email || 'admin@sriammanstore.com'}
@@ -559,7 +577,7 @@ export const Header = ({
 
               
 {/* Mobile-only Role Switcher & Notifications */}
-<div className="px-3 py-2 space-y-3 border-b sm:hidden border-slate-100">
+<div className={`px-3 py-2 space-y-3 border-b sm:hidden border-slate-100 ${isPackingStaff ? 'hidden' : ''}`}>
 
   {/* Role */}
   <div>
@@ -642,7 +660,7 @@ export const Header = ({
 </div>
 
 
-              <div className="py-1 text-xs">
+              <div className={`py-1 text-xs ${isPackingStaff ? 'hidden' : ''}`}>
                 <button
                   onClick={() => {
                     navigate('/settings');

@@ -426,7 +426,7 @@ export const CustomersPage = () => {
       header: 'Locality & City',
       render: (row) => (
         <div className="text-xs text-slate-700">
-          <span className="font-semibold">{row.addresses?.[0]?.locality || 'Coimbatore'}</span>
+          <span className="font-semibold">{row.addresses?.[0]?.locality || row.addresses?.[0]?.city || 'Address not provided'}</span>
           <span className="block text-[10px] text-slate-400 font-mono">PIN: {row.addresses?.[0]?.pincode}</span>
         </div>
       )

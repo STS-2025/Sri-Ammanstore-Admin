@@ -8,6 +8,7 @@ export const ProtectedRoute = ({
   children,
   requiredPermission,
   requiredRole,
+  excludedRoles = [],
   requiredAnyPermission = []
 }) => {
   const { currentUser, loading } = useAuth();
@@ -27,6 +28,10 @@ export const ProtectedRoute = ({
   }
 
   if (requiredRole && userRole !== requiredRole) {
+    return <Navigate to="/unauthorized" replace />;
+  }
+
+  if (excludedRoles.includes(userRole)) {
     return <Navigate to="/unauthorized" replace />;
   }
 

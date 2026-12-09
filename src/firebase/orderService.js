@@ -7,6 +7,89 @@ import { logActivity } from './auditLogger';
 const ORDERS_STORAGE_KEY = 'grocery_admin_orders_v3';
 const RETURNS_STORAGE_KEY = 'grocery_admin_returns_v3';
 
+const readCoordinatePair = (latitudeValue, longitudeValue) => {
+  if (latitudeValue === '' || longitudeValue === '' || latitudeValue == null || longitudeValue == null) return null;
+  const latitude = Number(latitudeValue);
+  const longitude = Number(longitudeValue);
+  if (!Number.isFinite(latitude) || !Number.isFinite(longitude) ||
+      latitude < -90 || latitude > 90 || longitude < -180 || longitude > 180 ||
+      (latitude === 0 && longitude === 0)) return null;
+  return { latitude, longitude };
+};
+
+const firstCoordinateValue = (...values) => values.find(value => value !== '' && value != null);
+
+const readCoordinateText = (value, allowInteger = false) => {
+  if (typeof value !== 'string') return null;
+  const namedLatitude = value.match(/\blat(?:itude)?\s*[:=]\s*(-?\d{1,2}(?:\.\d+)?)/i);
+  const namedLongitude = value.match(/\blon(?:gitude)?\s*[:=]\s*(-?\d{1,3}(?:\.\d+)?)/i);
+  if (namedLatitude && namedLongitude) {
+    const namedPair = readCoordinatePair(namedLatitude[1], namedLongitude[1]);
+    if (namedPair) return namedPair;
+  }
+  const numberPattern = allowInteger ? '-?\\d{1,3}(?:\\.\\d+)?' : '-?\\d{1,3}\\.\\d+';
+  const pair = value.match(new RegExp(`(${numberPattern})\\s*[,/]\\s*(${numberPattern})`));
+  return pair ? readCoordinatePair(pair[1], pair[2]) : null;
+};
+
+export const getOrderCoordinates = (order) => {
+  if (!order) return null;
+  const addressCandidates = [order.deliveryAddress, order.shippingAddress, order.address]
+    .filter(address => address && typeof address === 'object' && !Array.isArray(address));
+
+  for (const address of addressCandidates) {
+    const directPair = readCoordinatePair(
+      firstCoordinateValue(address.lat, address.latitude, address._latitude),
+      firstCoordinateValue(address.lng, address.lon, address.longitude, address._longitude)
+    );
+    if (directPair) return directPair;
+
+    for (const location of [address.location, address.geoPoint, address.geopoint, address.position]) {
+      if (location && typeof location === 'object' && !Array.isArray(location)) {
+        const locationPair = readCoordinatePair(
+          firstCoordinateValue(location.lat, location.latitude, location._latitude),
+          firstCoordinateValue(location.lng, location.lon, location.longitude, location._longitude)
+        );
+        if (locationPair) return locationPair;
+      }
+      if (Array.isArray(location) && location.length >= 2) {
+        const locationPair = readCoordinatePair(location[0], location[1]);
+        if (locationPair) return locationPair;
+      }
+    }
+
+    if (Array.isArray(address.coordinates) && address.coordinates.length >= 2) {
+      const coordinatePair = readCoordinatePair(address.coordinates[0], address.coordinates[1]);
+      if (coordinatePair) return coordinatePair;
+    }
+    const geometryCoordinates = address.geometry?.coordinates;
+    if (Array.isArray(geometryCoordinates) && geometryCoordinates.length >= 2) {
+      const geometryPair = readCoordinatePair(geometryCoordinates[1], geometryCoordinates[0]);
+      if (geometryPair) return geometryPair;
+    }
+
+    for (const text of [address.coordinates, address.coordinate, address.latLong, address.locationText, address.location]) {
+      const textPair = readCoordinateText(text, true);
+      if (textPair) return textPair;
+    }
+  }
+
+  const orderPair = readCoordinatePair(
+    order.lat ?? order.latitude,
+    order.lng ?? order.lon ?? order.longitude
+  );
+  if (orderPair) return orderPair;
+
+  for (const address of addressCandidates) {
+    for (const text of [address.landmark, address.addressLine, address.address, address.street]) {
+      const textPair = readCoordinateText(text);
+      if (textPair) return textPair;
+    }
+  }
+
+  return null;
+};
+
 export const normalizeOrder = (data) => {
   if (!data) return data;
 
@@ -14,34 +97,57 @@ export const normalizeOrder = (data) => {
 
   const customerName = (
     data.customerName ||
+    data.customer?.fullName ||
+    data.customer?.name ||
     data.userProfile?.fullName ||
     data.userProfile?.name ||
+    data.user?.fullName ||
+    data.user?.name ||
+    data.shippingAddress?.fullName ||
+    data.shippingAddress?.name ||
+    data.shippingAddress?.recipientName ||
     data.address?.fullName ||
     data.address?.name ||
     data.address?.recipientName ||
     'Customer'
   );
 
+  const rawAddr = Object.assign({}, ...[data.address, data.shippingAddress, data.deliveryAddress]
+    .filter(address => address && typeof address === 'object' && !Array.isArray(address)));
+  const orderCoordinates = getOrderCoordinates({ ...data, deliveryAddress: rawAddr });
   const customerPhone = (
     data.customerPhone ||
+    data.phone ||
+    data.customerMobile ||
+    data.phoneNumber ||
+    data.mobileNumber ||
+    data.customer?.phone ||
+    data.customer?.mobile ||
+    data.customer?.phoneNumber ||
+    data.customer?.mobileNumber ||
     data.verifiedPhoneNumber ||
     data.userProfile?.number ||
     data.userProfile?.phone ||
-    data.address?.mobile ||
-    data.address?.phone ||
-    data.address?.mobileNumber ||
+    data.userProfile?.mobile ||
+    data.userProfile?.mobileNumber ||
+    data.userProfile?.phoneNumber ||
+    data.user?.phone ||
+    data.user?.mobile ||
+    rawAddr.mobile ||
+    rawAddr.phone ||
+    rawAddr.phoneNumber ||
+    rawAddr.mobileNumber ||
     ''
   );
 
-  const rawAddr = data.deliveryAddress || data.address || {};
   const deliveryAddress = {
     ...rawAddr,
-    addressLine: rawAddr.addressLine || [rawAddr.flatNo, rawAddr.street, rawAddr.addressLine1, rawAddr.addressLine2].filter(Boolean).join(', ') || rawAddr.address || 'Standard Delivery Address',
+    addressLine: rawAddr.addressLine || [rawAddr.flatNo, rawAddr.street, rawAddr.addressLine1, rawAddr.addressLine2].filter(Boolean).join(', ') || rawAddr.address || '',
     landmark: rawAddr.landmark || '',
-    locality: rawAddr.locality || rawAddr.city || rawAddr.district || 'Tuticorin',
-    pincode: rawAddr.pincode || rawAddr.zipCode || rawAddr.pinCode || '628002',
-    lat: rawAddr.lat ?? rawAddr.latitude ?? rawAddr.location?.lat ?? rawAddr.location?.latitude,
-    lng: rawAddr.lng ?? rawAddr.lon ?? rawAddr.longitude ?? rawAddr.location?.lng ?? rawAddr.location?.longitude
+    locality: rawAddr.locality || rawAddr.city || rawAddr.district || '',
+    pincode: rawAddr.pincode || rawAddr.zipCode || rawAddr.pinCode || '',
+    lat: orderCoordinates?.latitude,
+    lng: orderCoordinates?.longitude
   };
 
   const rawItems = data.items || data.cartItems || [];
@@ -71,8 +177,10 @@ export const normalizeOrder = (data) => {
 
   const subtotal = Number(data.subtotal || 0);
   const deliveryFee = Number(data.deliveryFee || data.deliveryCharge || 0);
-  const totalAmount = Number(typeof data.totalAmount !== 'undefined' ? data.totalAmount : (typeof data.total !== 'undefined' ? data.total : (subtotal + deliveryFee)));
-  const paymentMethod = (data.paymentMethod || 'COD').toUpperCase();
+  const amountCandidates = [data.balanceDue, data.amountPayable, data.payableAmount, data.totalPayable, data.grandTotal, data.totalAmount, data.total, data.orderTotal, data.orderAmount, data.billAmount, data.amount];
+  const itemSubtotal = items.reduce((sum, item) => sum + Number(item.totalPrice || (Number(item.unitPrice || item.price || 0) * Number(item.quantity || item.qty || 1))), 0);
+  const totalAmount = Number(amountCandidates.find((value) => Number(value) > 0) ?? (subtotal + deliveryFee + Number(data.gstAmount || data.taxAmount || 0) - Number(data.discountAmount || data.discount || 0) || itemSubtotal));
+  const paymentMethod = (data.paymentMethod || data.paymentMode || data.paymentType || 'COD').toUpperCase();
   const paymentStatus = data.paymentStatus || 'pending';
   const status = data.status || 'Pending';
 
@@ -169,6 +277,31 @@ export const getAllOrders = async ({ manualOnly = false } = {}) => {
   }
 };
 
+/** Fetch only orders currently assigned to a packing staff member. */
+export const getOrdersAssignedToPicker = async (pickerId) => {
+  if (!pickerId) return [];
+  const matchesPicker = (order) =>
+    order.assignedPickerId === pickerId &&
+    order.status === 'picking' &&
+    order.orderSource !== 'manual';
+
+  if (!isFirebaseConfigured) {
+    return getStoredOrders().filter(matchesPicker);
+  }
+
+  try {
+    const ordersRef = collection(db, COLLECTIONS.ORDERS);
+    const assignedQuery = query(ordersRef, where('assignedPickerId', '==', pickerId));
+    const snap = await getDocs(assignedQuery);
+    return snap.docs
+      .map((orderDoc) => normalizeOrder({ ...orderDoc.data(), id: orderDoc.id }))
+      .filter((order) => order.status === 'picking' && order.orderSource !== 'manual')
+      .sort((a, b) => new Date(b.createdAt) - new Date(a.createdAt));
+  } catch (error) {
+    return getStoredOrders().filter(matchesPicker);
+  }
+};
+
 /**
  * Fetch order by ID
  */
@@ -187,11 +320,28 @@ export const updateOrderStatus = async (orderId, newStatus, reason = '', user, a
     throw new Error('Assign an active Packing & Fulfillment staff member before starting picking.');
   }
 
-  const orders = await getAllOrders();
-  const index = orders.findIndex((o) => o.id === orderId || o.orderNumber === orderId || o.orderId === orderId);
-  if (index === -1) throw new Error(`Order ${orderId} not found`);
-
-  const order = { ...orders[index] };
+  let order;
+  if (newStatus === 'packed' && user?.role === 'packing_staff' && isFirebaseConfigured) {
+    const orderSnapshot = await getDoc(doc(db, COLLECTIONS.ORDERS, orderId));
+    if (orderSnapshot.exists()) {
+      order = normalizeOrder({ ...orderSnapshot.data(), id: orderSnapshot.id });
+    }
+  }
+  if (!order) {
+    const orders = await getAllOrders();
+    const match = orders.find((o) => o.id === orderId || o.orderNumber === orderId || o.orderId === orderId);
+    if (!match) throw new Error(`Order ${orderId} not found`);
+    order = { ...match };
+  }
+  if (newStatus === 'packed' && user?.role === 'packing_staff') {
+    if (order.status !== 'picking' || order.assignedPickerId !== user.uid) {
+      throw new Error('You can only complete an order assigned to you.');
+    }
+    const items = order.items || [];
+    if (!items.length || items.some((item) => !['picked', 'packed'].includes(item.pickStatus))) {
+      throw new Error('Pick every item before completing this order.');
+    }
+  }
   const targetDocId = order.id || orderId;
   const oldStatus = order.status;
 
@@ -409,10 +559,18 @@ export const applyManualOrderPaymentAllocations = async (allocations, user) => {
  * Update single item pick status in packing workstation
  */
 export const updateItemPickStatus = async (orderId, itemId, newPickStatus, user) => {
-  const orders = await getAllOrders();
-  const index = orders.findIndex((o) => o.id === orderId || o.orderNumber === orderId || o.orderId === orderId);
-  if (index === -1) throw new Error(`Order ${orderId} not found`);
-  const existingOrder = orders[index];
+  let existingOrder;
+  if (isFirebaseConfigured) {
+    const orderSnapshot = await getDoc(doc(db, COLLECTIONS.ORDERS, orderId));
+    if (orderSnapshot.exists()) {
+      existingOrder = normalizeOrder({ ...orderSnapshot.data(), id: orderSnapshot.id });
+    }
+  }
+  if (!existingOrder) {
+    const stored = getStoredOrders();
+    existingOrder = stored.find((order) => order.id === orderId || order.orderNumber === orderId || order.orderId === orderId);
+  }
+  if (!existingOrder) throw new Error(`Order ${orderId} not found`);
   if (existingOrder.status !== 'picking' || !existingOrder.assignedPickerId) {
     throw new Error('Assign a packing and fulfillment staff member before starting work on this order.');
   }
@@ -423,7 +581,7 @@ export const updateItemPickStatus = async (orderId, itemId, newPickStatus, user)
     throw new Error(`Invalid item pick status: ${newPickStatus}`);
   }
 
-  const order = { ...orders[index] };
+  const order = { ...existingOrder };
   const targetDocId = order.id || orderId;
 
   const rawItems = Array.isArray(order.items) && order.items.length > 0 ? order.items : (Array.isArray(order.cartItems) ? order.cartItems : []);

@@ -5,11 +5,11 @@ import {
   Search, Filter, Trash2
 } from 'lucide-react';
 import { useAuth } from '../../hooks/useAuth';
+import { useBusinessSettings } from '../../hooks/useBusinessSettings';
 import { ROLES } from '../../utils/roles';
 import { 
   getAllDeliveryAgents, 
   getAllDeliveryBatches, 
-  createDeliveryAgent, 
   updateDeliveryAgent,
   setAgentDutyStatus,
   createDeliveryBatch, 
@@ -21,6 +21,7 @@ import {
   deleteDeliveryBatch,
   clearAllDeliveryBatches
 } from '../../firebase/deliveryService';
+import { createDeliveryAgentAccount } from '../../firebase/authService';
 import { getAllOrders } from '../../firebase/orderService';
 import { DeliveryAgentModal } from '../../components/delivery/DeliveryAgentModal';
 import { DeliveryBatchModal } from '../../components/delivery/DeliveryBatchModal';
@@ -28,8 +29,19 @@ import { DeliveryMapRouteVisualizer } from '../../components/delivery/DeliveryMa
 import { DeliveryAgentMobileView } from '../../components/delivery/DeliveryAgentMobileView';
 import { CodReconciliationModal } from '../../components/delivery/CodReconciliationModal';
 
+const isToday = (value) => {
+  if (!value) return false;
+  const date = typeof value.toDate === 'function' ? value.toDate() : new Date(value);
+  if (Number.isNaN(date.getTime())) return false;
+  const now = new Date();
+  return date.getFullYear() === now.getFullYear() &&
+    date.getMonth() === now.getMonth() &&
+    date.getDate() === now.getDate();
+};
+
 export const DeliveryPage = () => {
-  const { currentUser, userRole } = useAuth();
+  const { currentUser, userProfile, userRole } = useAuth();
+  const businessSettings = useBusinessSettings();
 
   const [agents, setAgents] = useState([]);
   const [batches, setBatches] = useState([]);
@@ -39,6 +51,7 @@ export const DeliveryPage = () => {
 
   // Active view tab in dashboard: 'batches' | 'agents' | 'routes' | 'cod'
   const [activeTab, setActiveTab] = useState('batches');
+  const [activeKpiFilter, setActiveKpiFilter] = useState(null);
 
   // Modals state
   const [isAgentModalOpen, setIsAgentModalOpen] = useState(false);
@@ -95,9 +108,13 @@ export const DeliveryPage = () => {
   const kpis = useMemo(() => {
     const activeAgents = agents.filter(a => a.status === 'on_delivery').length;
     const availableAgents = agents.filter(a => a.status === 'available').length;
-    const completedToday = agents.reduce((sum, a) => sum + (a.completedToday || 0), 0);
-    const failedToday = agents.reduce((sum, a) => sum + (a.failedToday || 0), 0);
-    const totalCodCollected = agents.reduce((sum, a) => sum + (a.codCollectedToday || 0), 0);
+    const completedToday = batches.reduce((sum, batch) => sum + (batch.stops || []).filter(stop =>
+      stop.status === 'delivered' && isToday(stop.deliveredAt)
+    ).length, 0);
+    const failedToday = batches.reduce((sum, batch) => sum + (batch.stops || []).filter(stop =>
+      stop.status === 'failed' && isToday(stop.failedAt)
+    ).length, 0);
+    const totalCodCollected = agents.reduce((sum, agent) => sum + Number(agent.codCollectedToday || 0), 0);
     const totalCodDeposited = agents.reduce((sum, a) => sum + (a.codDepositedToday || 0), 0);
     const codPending = Math.max(0, totalCodCollected - totalCodDeposited);
 
@@ -110,21 +127,96 @@ export const DeliveryPage = () => {
       totalCodDeposited,
       codPending
     };
-  }, [agents]);
+  }, [agents, batches]);
+
+  const getAgentCodCollected = (agent) => Number(agent.codCollectedToday || 0);
+
+  const isBatchAssignedToAgent = (batch, agent) => {
+    const agentEmail = String(agent.email || agent.emailAddress || agent.userEmail || '').trim().toLowerCase();
+    return batch.agentId === agent.id || Boolean(
+      agentEmail && String(batch.agentEmail || '').trim().toLowerCase() === agentEmail
+    );
+  };
+
+  const getAgentCodPending = (agent) => Math.max(
+    0,
+    getAgentCodCollected(agent) - Number(agent.codDepositedToday || 0)
+  );
+
+  const getAgentStopCountToday = (agent, status) => batches
+    .filter(batch => isBatchAssignedToAgent(batch, agent))
+    .reduce((sum, batch) => sum + (batch.stops || []).filter(stop =>
+      stop.status === status && isToday(status === 'delivered' ? stop.deliveredAt : stop.failedAt)
+    ).length, 0);
+
+  const chooseKpi = (filter, tab) => {
+    setActiveKpiFilter(filter);
+    setActiveTab(tab);
+  };
+
+  const kpiCardClass = (filter) => `w-full text-left bg-white p-3.5 rounded-xl border shadow-xs transition-all hover:-translate-y-0.5 hover:shadow-md focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500 ${activeKpiFilter === filter ? 'border-emerald-500 ring-2 ring-emerald-100' : 'border-slate-200'}`;
+  const kpiFilterLabels = {
+    all_agents: 'All fleet riders',
+    available: 'Available riders',
+    on_delivery: 'Riders on delivery',
+    delivered_today: 'Orders delivered today',
+    failed_today: 'Orders failed today',
+    cod_pending: 'Riders with pending COD',
+    cod_deposited: 'Riders with COD deposits'
+  };
+
+  const visibleAgents = agents.filter(agent => {
+    if (activeKpiFilter === 'available') return agent.status === 'available';
+    if (activeKpiFilter === 'on_delivery') return agent.status === 'on_delivery';
+    if (activeKpiFilter === 'delivered_today') return getAgentStopCountToday(agent, 'delivered') > 0;
+    if (activeKpiFilter === 'failed_today') return getAgentStopCountToday(agent, 'failed') > 0;
+    return true;
+  });
+
+  const visibleBatches = batches.filter(batch => {
+    if (activeKpiFilter === 'delivered_today') return (batch.stops || []).some(stop =>
+      stop.status === 'delivered' && isToday(stop.deliveredAt)
+    );
+    if (activeKpiFilter === 'failed_today') return (batch.stops || []).some(stop =>
+      stop.status === 'failed' && isToday(stop.failedAt)
+    );
+    return true;
+  });
+
+  const visibleCodAgents = agents.filter(agent => {
+    if (activeKpiFilter === 'cod_pending') return getAgentCodPending(agent) > 0;
+    if (activeKpiFilter === 'cod_deposited') return Number(agent.codDepositedToday || 0) > 0;
+    return true;
+  });
 
   // Handlers
-  const handleSaveAgent = async (formData) => {
+  const handleSaveAgent = async (formData, credentials = {}) => {
     try {
       if (selectedAgentForEdit) {
         await updateDeliveryAgent(selectedAgentForEdit.id, formData, currentUser);
       } else {
-        await createDeliveryAgent(formData, currentUser);
+        await createDeliveryAgentAccount({
+          email: formData.email,
+          password: credentials.password,
+          displayName: formData.name,
+          phone: formData.mobile,
+          vehicle: formData.vehicle,
+          vehicleNumber: formData.vehicleNumber,
+          licenseNumber: formData.licenseNumber,
+          address: formData.address,
+          activeLocation: formData.activeLocation
+        });
       }
       setIsAgentModalOpen(false);
       setSelectedAgentForEdit(null);
       await loadData();
     } catch (err) {
-      alert(`Error saving rider: ${err.message}`);
+      const callableFailure = /functions\/(not-found|unavailable|internal|network-request-failed)/i.test(err.code || '') ||
+        /404|cors|failed to fetch|load failed|network request failed/i.test(err.message || '');
+      const message = callableFailure
+        ? 'Could not reach the rider account setup function. Deploy it to the configured Firebase project and region, then try again.'
+        : err.message;
+      alert(`Error saving rider: ${message}`);
     }
   };
 
@@ -133,6 +225,7 @@ export const DeliveryPage = () => {
       const created = await createDeliveryBatch(batchPayload, currentUser);
       setIsBatchModalOpen(false);
       setSelectedBatchId(created.id);
+      setActiveKpiFilter(null);
       setActiveTab('routes');
       await loadData();
     } catch (err) {
@@ -151,6 +244,10 @@ export const DeliveryPage = () => {
 
   const handleUpdateStopStatus = async (batchId, orderId, statusPayload) => {
     try {
+      if (statusPayload?.refreshOnly) {
+        await loadData();
+        return;
+      }
       await updateStopDeliveryStatus(batchId, orderId, statusPayload, currentUser);
       await loadData();
     } catch (err) {
@@ -215,19 +312,19 @@ export const DeliveryPage = () => {
     const activeAgent = isAgentRole 
       ? (matchedAgent || {
           id: currentUser?.uid || currentUser?.id || `ag-${Date.now()}`,
-          name: currentUser?.displayName || currentUser?.name || (currentUser?.email ? currentUser.email.split('@')[0] : 'Delivery Rider'),
+          name: userProfile?.displayName || userProfile?.name || currentUser?.displayName || (currentUser?.email ? currentUser.email.split('@')[0] : 'Delivery Rider'),
           email: currentUser?.email || '',
-          phone: currentUser?.phone || '+91 98401 22334',
+          phone: userProfile?.phone || currentUser?.phone || '',
           status: 'available',
-          vehicleType: currentUser?.vehicleType || 'two_wheeler',
-          vehicleNumber: currentUser?.vehicleNumber || 'TN 37 CB 1234',
-          zone: currentUser?.zone || 'Coimbatore Hub',
+          vehicleType: userProfile?.vehicleType || currentUser?.vehicleType || 'two_wheeler',
+          vehicleNumber: userProfile?.vehicleNumber || currentUser?.vehicleNumber || '',
+          zone: userProfile?.zone || currentUser?.zone || businessSettings.deliveryZones || '',
           assignedOrdersCount: 0,
           completedToday: 0,
           failedToday: 0,
           codCollectedToday: 0,
           codDepositedToday: 0,
-          rating: 5.0
+          rating: userProfile?.rating ?? null
         })
       : agents.find(a => a.id === simulatedAgentId) || agents[0];
 
@@ -299,7 +396,8 @@ export const DeliveryPage = () => {
         <div>
           <h1 className="text-2xl font-bold text-slate-900 tracking-tight">Delivery Fleet & Route Dispatch</h1>
           <p className="text-sm text-slate-500">
-            Real-time Coimbatore fleet tracking, capacity-checked dispatch batches, and COD cash reconciliation.
+            Dispatch origin: {businessSettings.storeAddress || 'Set the store address in Business Settings'}.
+            {' '}Real-time fleet tracking, capacity-checked dispatch batches, and COD cash reconciliation.
           </p>
         </div>
 
@@ -342,40 +440,40 @@ export const DeliveryPage = () => {
 
       {/* KPI Cards Strip */}
       <div className="grid grid-cols-2 sm:grid-cols-4 lg:grid-cols-7 gap-3">
-        <div className="bg-white p-3.5 rounded-xl border border-slate-200 shadow-xs">
+        <button type="button" onClick={() => chooseKpi('all_agents', 'agents')} aria-pressed={activeKpiFilter === 'all_agents'} className={kpiCardClass('all_agents')}>
           <span className="text-[11px] font-semibold text-slate-500 uppercase tracking-wide">Active Fleet</span>
           <p className="text-xl font-bold text-slate-900 mt-1">{agents.length} <span className="text-xs font-normal text-slate-400">riders</span></p>
-        </div>
+        </button>
 
-        <div className="bg-white p-3.5 rounded-xl border border-slate-200 shadow-xs">
+        <button type="button" onClick={() => chooseKpi('available', 'agents')} aria-pressed={activeKpiFilter === 'available'} className={kpiCardClass('available')}>
           <span className="text-[11px] font-semibold text-emerald-700 uppercase tracking-wide">Available</span>
           <p className="text-xl font-bold text-emerald-600 mt-1">{kpis.availableAgents} <span className="text-xs font-normal text-slate-400">at hub</span></p>
-        </div>
+        </button>
 
-        <div className="bg-white p-3.5 rounded-xl border border-slate-200 shadow-xs">
+        <button type="button" onClick={() => chooseKpi('on_delivery', 'agents')} aria-pressed={activeKpiFilter === 'on_delivery'} className={kpiCardClass('on_delivery')}>
           <span className="text-[11px] font-semibold text-blue-700 uppercase tracking-wide">On Delivery</span>
           <p className="text-xl font-bold text-blue-600 mt-1">{kpis.activeAgents} <span className="text-xs font-normal text-slate-400">in transit</span></p>
-        </div>
+        </button>
 
-        <div className="bg-white p-3.5 rounded-xl border border-slate-200 shadow-xs">
+        <button type="button" onClick={() => chooseKpi('delivered_today', 'batches')} aria-pressed={activeKpiFilter === 'delivered_today'} className={kpiCardClass('delivered_today')}>
           <span className="text-[11px] font-semibold text-emerald-700 uppercase tracking-wide">Delivered Today</span>
           <p className="text-xl font-bold text-emerald-700 mt-1">{kpis.completedToday} <span className="text-xs font-normal text-slate-400">orders</span></p>
-        </div>
+        </button>
 
-        <div className="bg-white p-3.5 rounded-xl border border-slate-200 shadow-xs">
+        <button type="button" onClick={() => chooseKpi('failed_today', 'batches')} aria-pressed={activeKpiFilter === 'failed_today'} className={kpiCardClass('failed_today')}>
           <span className="text-[11px] font-semibold text-rose-700 uppercase tracking-wide">Failed Today</span>
           <p className="text-xl font-bold text-rose-600 mt-1">{kpis.failedToday} <span className="text-xs font-normal text-slate-400">orders</span></p>
-        </div>
+        </button>
 
-        <div className="bg-white p-3.5 rounded-xl border border-slate-200 shadow-xs">
+        <button type="button" onClick={() => chooseKpi('cod_pending', 'cod')} aria-pressed={activeKpiFilter === 'cod_pending'} className={kpiCardClass('cod_pending')}>
           <span className="text-[11px] font-semibold text-amber-700 uppercase tracking-wide">COD Pending</span>
           <p className="text-xl font-bold text-amber-600 mt-1">₹{kpis.codPending.toLocaleString('en-IN')}</p>
-        </div>
+        </button>
 
-        <div className="bg-white p-3.5 rounded-xl border border-slate-200 shadow-xs">
+        <button type="button" onClick={() => chooseKpi('cod_deposited', 'cod')} aria-pressed={activeKpiFilter === 'cod_deposited'} className={kpiCardClass('cod_deposited')}>
           <span className="text-[11px] font-semibold text-emerald-700 uppercase tracking-wide">COD Deposited</span>
           <p className="text-xl font-bold text-emerald-700 mt-1">₹{kpis.totalCodDeposited.toLocaleString('en-IN')}</p>
-        </div>
+        </button>
       </div>
 
       {/* Tabs Navigation */}
@@ -383,7 +481,7 @@ export const DeliveryPage = () => {
         <div className="flex items-center gap-1">
           <button
             type="button"
-            onClick={() => setActiveTab('batches')}
+            onClick={() => { setActiveKpiFilter(null); setActiveTab('batches'); }}
             className={`pb-3 px-4 text-xs font-bold transition-all relative ${
               activeTab === 'batches'
                 ? 'text-emerald-700 border-b-2 border-emerald-600'
@@ -395,7 +493,7 @@ export const DeliveryPage = () => {
 
           <button
             type="button"
-            onClick={() => setActiveTab('agents')}
+            onClick={() => { setActiveKpiFilter(null); setActiveTab('agents'); }}
             className={`pb-3 px-4 text-xs font-bold transition-all relative ${
               activeTab === 'agents'
                 ? 'text-emerald-700 border-b-2 border-emerald-600'
@@ -407,7 +505,7 @@ export const DeliveryPage = () => {
 
           <button
             type="button"
-            onClick={() => setActiveTab('routes')}
+            onClick={() => { setActiveKpiFilter(null); setActiveTab('routes'); }}
             className={`pb-3 px-4 text-xs font-bold transition-all relative ${
               activeTab === 'routes'
                 ? 'text-emerald-700 border-b-2 border-emerald-600'
@@ -419,7 +517,7 @@ export const DeliveryPage = () => {
 
           <button
             type="button"
-            onClick={() => setActiveTab('cod')}
+            onClick={() => { setActiveKpiFilter(null); setActiveTab('cod'); }}
             className={`pb-3 px-4 text-xs font-bold transition-all relative ${
               activeTab === 'cod'
                 ? 'text-emerald-700 border-b-2 border-emerald-600'
@@ -439,13 +537,27 @@ export const DeliveryPage = () => {
         </button>
       </div>
 
+      {activeKpiFilter && (
+        <div className="flex items-center justify-between gap-3 rounded-xl border border-emerald-200 bg-emerald-50 px-4 py-2.5">
+          <p className="text-xs font-semibold text-emerald-900">
+            Showing: {kpiFilterLabels[activeKpiFilter]}
+          </p>
+          <button
+            type="button"
+            onClick={() => setActiveKpiFilter(null)}
+            className="shrink-0 text-xs font-bold text-emerald-800 underline underline-offset-2"
+          >Clear filter</button>
+        </div>
+      )}
+
       {/* TAB 1: Dispatch Batches */}
       {activeTab === 'batches' && (
         <div className="space-y-4">
           {batches.length > 0 && (
             <div className="flex items-center justify-between bg-slate-50 border border-slate-200 px-4 py-2.5 rounded-xl">
               <span className="text-xs text-slate-600 font-medium">
-                Active Dispatch Batches: <strong className="text-slate-900">{batches.length}</strong>
+                {activeKpiFilter ? 'Matching Dispatch Batches: ' : 'Active Dispatch Batches: '}
+                <strong className="text-slate-900">{visibleBatches.length}</strong>
               </span>
               <button
                 type="button"
@@ -458,26 +570,44 @@ export const DeliveryPage = () => {
             </div>
           )}
 
-          {batches.length === 0 ? (
+          {visibleBatches.length === 0 ? (
             <div className="bg-white border border-slate-200 rounded-2xl p-12 text-center space-y-3 shadow-xs">
               <div className="w-12 h-12 rounded-full bg-emerald-50 text-emerald-600 flex items-center justify-center mx-auto">
                 <Package className="w-6 h-6" />
               </div>
-              <h3 className="text-base font-bold text-slate-900">No Dispatch Batches</h3>
+              <h3 className="text-base font-bold text-slate-900">{batches.length === 0 ? 'No Dispatch Batches' : 'No Matching Batches'}</h3>
               <p className="text-xs text-slate-500 max-w-sm mx-auto">
-                All test batches have been cleared. Click "Create Dispatch Batch" to form new route batches from incoming store orders.
+                {batches.length === 0
+                  ? 'All test batches have been cleared. Click "Create Dispatch Batch" to form new route batches from incoming store orders.'
+                  : 'No batch has orders matching this count today. Clear the filter to see all dispatch batches.'}
               </p>
             </div>
           ) : (
             <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
-              {batches.map(batch => {
+              {visibleBatches.map(batch => {
                 const delivered = (batch.stops || []).filter(s => s.status === 'delivered').length;
                 const failed = (batch.stops || []).filter(s => s.status === 'failed').length;
                 const totalStops = (batch.stops || []).length || 1;
                 const progressPct = Math.round(((delivered + failed) / totalStops) * 100);
 
-                const cDate = batch.createdAt ? new Date(batch.createdAt) : null;
-                const timeStr = cDate && !isNaN(cDate.getTime()) ? cDate.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }) : 'Today';
+                const cDate = batch.createdAt
+                  ? (typeof batch.createdAt.toDate === 'function'
+                    ? batch.createdAt.toDate()
+                    : new Date(batch.createdAt))
+                  : null;
+                const createdAtDateStr = cDate && !Number.isNaN(cDate.getTime())
+                  ? cDate.toLocaleString([], {
+                    day: '2-digit',
+                    month: 'short',
+                    year: 'numeric'
+                  })
+                  : 'Date unavailable';
+                  const createdAtTimeStr = cDate && !Number.isNaN(cDate.getTime())
+                  ? cDate.toLocaleString([], {
+                    hour: '2-digit',
+                    minute: '2-digit'
+                  })
+                  : 'Date unavailable';
 
                 return (
                   <div
@@ -508,10 +638,10 @@ export const DeliveryPage = () => {
                         </div>
                       </div>
 
-                      <p className="text-xs font-medium text-slate-600 mt-1 flex items-center gap-1">
+                      {/* <p className="text-xs font-medium text-slate-600 mt-1 flex items-center gap-1">
                         <MapPin className="w-3.5 h-3.5 text-slate-400" />
                         {batch.clusterLocality}
-                      </p>
+                      </p> */}
 
                       <div className="mt-3 bg-slate-50 p-3 rounded-xl space-y-1.5 text-xs">
                         <div className="flex justify-between items-center">
@@ -563,18 +693,25 @@ export const DeliveryPage = () => {
                     </div>
 
                     <div className="mt-4 pt-3 border-t border-slate-100 flex items-center justify-between">
+                      <div className='flex flex-col'>
                       <span className="text-[11px] text-slate-400">
-                        Created: {timeStr}
+                        Created: {createdAtDateStr},
                       </span>
+                      <span className="text-[11px] text-slate-400">
+                        {createdAtTimeStr}
+                      </span>
+                      </div>
+                     
                       <button
                         type="button"
                         onClick={() => {
                           setSelectedBatchId(batch.id);
+                          setActiveKpiFilter(null);
                           setActiveTab('routes');
                         }}
-                        className="text-xs font-bold text-emerald-600 hover:text-emerald-700 flex items-center gap-1"
+                        className="text-xs font-bold text-emerald-600 hover:text-emerald-700 flex items-center"
                       >
-                        View Route Visualizer <ArrowRight className="w-3.5 h-3.5" />
+                        View Route Visualizer<ArrowRight className="w-3.5 h-3.5" />
                       </button>
                     </div>
                   </div>
@@ -589,8 +726,12 @@ export const DeliveryPage = () => {
       {activeTab === 'agents' && (
         <div className="space-y-4">
           <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
-            {agents.map(ag => {
-              const pendingCod = Math.max(0, (ag.codCollectedToday || 0) - (ag.codDepositedToday || 0));
+            {visibleAgents.length === 0 ? (
+              <div className="col-span-full rounded-2xl border border-slate-200 bg-white p-10 text-center text-sm text-slate-500">
+                No riders match this count.
+              </div>
+            ) : visibleAgents.map(ag => {
+              const pendingCod = getAgentCodPending(ag);
 
               return (
                 <div key={ag.id} className="bg-white border border-slate-200 rounded-2xl p-5 shadow-xs flex flex-col justify-between">
@@ -643,11 +784,11 @@ export const DeliveryPage = () => {
                     <div className="grid grid-cols-3 gap-2 mt-3 text-center text-xs">
                       <div className="p-2 bg-emerald-50 rounded-lg border border-emerald-100">
                         <span className="text-[10px] text-emerald-800 font-semibold uppercase">Delivered</span>
-                        <p className="text-sm font-bold text-emerald-900 mt-0.5">{ag.completedToday || 0}</p>
+                        <p className="text-sm font-bold text-emerald-900 mt-0.5">{getAgentStopCountToday(ag, 'delivered')}</p>
                       </div>
                       <div className="p-2 bg-rose-50 rounded-lg border border-rose-100">
                         <span className="text-[10px] text-rose-800 font-semibold uppercase">Failed</span>
-                        <p className="text-sm font-bold text-rose-900 mt-0.5">{ag.failedToday || 0}</p>
+                        <p className="text-sm font-bold text-rose-900 mt-0.5">{getAgentStopCountToday(ag, 'failed')}</p>
                       </div>
                       <div className="p-2 bg-amber-50 rounded-lg border border-amber-100">
                         <span className="text-[10px] text-amber-800 font-semibold uppercase">Pending COD</span>
@@ -741,8 +882,10 @@ export const DeliveryPage = () => {
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-slate-100">
-                  {agents.map(ag => {
-                    const pending = Math.max(0, (ag.codCollectedToday || 0) - (ag.codDepositedToday || 0));
+                  {visibleCodAgents.length === 0 ? (
+                    <tr><td colSpan={6} className="py-8 text-center text-slate-500">No riders match this COD count.</td></tr>
+                  ) : visibleCodAgents.map(ag => {
+                    const pending = getAgentCodPending(ag);
                     return (
                       <tr key={ag.id} className="hover:bg-slate-50">
                         <td className="py-3 px-3">
@@ -750,7 +893,7 @@ export const DeliveryPage = () => {
                           <p className="text-[11px] text-slate-400">{ag.mobile}</p>
                         </td>
                         <td className="py-3 px-3 font-medium text-slate-700">{ag.vehicleNumber}</td>
-                        <td className="py-3 px-3 font-semibold text-slate-900">₹{ag.codCollectedToday || 0}</td>
+                        <td className="py-3 px-3 font-semibold text-slate-900">₹{getAgentCodCollected(ag)}</td>
                         <td className="py-3 px-3 font-semibold text-emerald-700">₹{ag.codDepositedToday || 0}</td>
                         <td className="py-3 px-3">
                           <span className={`px-2 py-0.5 rounded font-bold ${pending > 0 ? 'bg-amber-100 text-amber-900' : 'bg-emerald-100 text-emerald-800'}`}>

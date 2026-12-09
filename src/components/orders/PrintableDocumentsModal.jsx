@@ -12,6 +12,7 @@ import {
 } from 'lucide-react';
 import { formatCurrency, formatDateTime } from '../../utils/formatters';
 import { getAllProducts } from '../../firebase/productService';
+import { useBusinessSettings } from '../../hooks/useBusinessSettings';
 
 const getItemStorageLocation = (item, products) => {
   const productId = item.productId || item.productID || item.product?.id;
@@ -43,6 +44,7 @@ export const PrintableDocumentsModal = ({
   orders = [], // For delivery manifest & COD sheet
   initialDocType = 'invoice' // 'invoice' | 'store_invoice' | 'parcel_label' | 'manifest' | 'cod_sheet'
 }) => {
+  const businessSettings = useBusinessSettings();
   const [docType, setDocType] = useState(initialDocType);
   const [products, setProducts] = useState([]);
   const productsLoadPromise = useRef(Promise.resolve([]));
@@ -223,13 +225,13 @@ export const PrintableDocumentsModal = ({
                   <div className="flex items-center gap-2">
                     <Store className="w-6 h-6 text-emerald-800" />
                     <h2 className="text-xl font-bold font-sans tracking-tight text-slate-900">
-                      SRI AMMAN STORE
+                      {(businessSettings.storeName || 'Store').toUpperCase()}
                     </h2>
                   </div>
                   <p className="text-xs text-slate-500 mt-1">
-                    142, Cross Cut Road, Gandhipuram, Coimbatore - 641012<br />
-                    Phone: +91 98401 22334 • support@sriammanstore.com<br />
-                    <strong>GSTIN: 33AAAAA0000A1Z5</strong> (Tamil Nadu)
+                    {businessSettings.storeAddress || 'Store address is not configured in Business Settings.'}<br />
+                    {[businessSettings.storePhone && `Phone: ${businessSettings.storePhone}`, businessSettings.storeEmail].filter(Boolean).join(' / ')}<br />
+                    {businessSettings.gstin && <strong>GSTIN: {businessSettings.gstin}</strong>}
                   </p>
                 </div>
 
@@ -334,7 +336,7 @@ export const PrintableDocumentsModal = ({
 
               {/* Footer Notice */}
               <div className="pt-4 border-t border-slate-200 text-center text-[10px] text-slate-400 space-y-0.5">
-                <p>Thank you for shopping at Sri Amman Store! Traditional Quality & Purity Guaranteed.</p>
+                {businessSettings.invoiceFooterNote && <p>{businessSettings.invoiceFooterNote}</p>}
                 <p>Goods once sold can be returned within 24 hours of delivery in unopened condition.</p>
               </div>
             </div>
@@ -414,13 +416,13 @@ export const PrintableDocumentsModal = ({
               <div className="flex items-center justify-between border-b-2 border-slate-900 pb-3">
                 <div className="flex items-center gap-2">
                   <Store className="w-5 h-5 text-slate-900" />
-                  <span className="font-extrabold text-sm tracking-tight">SRI AMMAN STORE</span>
+                  <span className="font-extrabold text-sm tracking-tight">{(businessSettings.storeName || 'Store').toUpperCase()}</span>
                 </div>
                 <span className="font-mono text-xs font-bold uppercase bg-slate-900 text-white px-2 py-0.5 rounded">
-                  HUB: CBE CENTRAL
+                  DISPATCH HUB
                 </span>
               </div>
-
+              <p className="border-b border-slate-200 pb-2 text-[10px] text-slate-600">{businessSettings.storeAddress || 'Store address is not configured in Business Settings.'}</p>
               {/* Order ID & Barcode Simulation */}
               <div className="text-center py-2 border-b-2 border-slate-900 space-y-1">
                 <div className="font-mono text-2xl font-black tracking-wider">{activeOrder.orderNumber}</div>
@@ -482,7 +484,7 @@ export const PrintableDocumentsModal = ({
                     {docType === 'manifest' ? 'DELIVERY BATCH MANIFEST' : 'CASH-ON-DELIVERY (COD) COLLECTION SHEET'}
                   </h3>
                   <p className="text-xs text-slate-500 font-mono">
-                    Sri Amman Store • Fleet Dispatch Hub • Date: {new Date().toLocaleDateString('en-IN')}
+                    {[businessSettings.storeName, businessSettings.storeAddress, 'Fleet Dispatch', new Date().toLocaleDateString('en-IN')].filter(Boolean).join(' / ')}
                   </p>
                 </div>
                 <div className="text-right text-xs font-mono">

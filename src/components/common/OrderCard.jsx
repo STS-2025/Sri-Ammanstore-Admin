@@ -5,15 +5,15 @@ import { StatusBadge } from './StatusBadge';
 
 export const OrderCard = ({ order, onViewDetails, onUpdateStatus }) => {
   const {
-    id = 'ORD-00000',
-    customerName = 'Valued Customer',
-    customerPhone = '9876543210',
+    id = '',
+    customerName = 'Customer',
+    customerPhone = '',
     itemCount = 0,
     totalAmount = 0,
     paymentMethod = 'COD',
     paymentStatus = 'pending',
     status = 'pending',
-    deliveryAddress = 'Coimbatore, Tamil Nadu',
+    deliveryAddress = 'Address not provided',
     createdAt = new Date(),
     isUrgent = false
   } = order || {};

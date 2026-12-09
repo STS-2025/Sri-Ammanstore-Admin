@@ -35,7 +35,7 @@ import { NotFoundPage } from '../pages/notFound/NotFoundPage';
 import { MobileScannerConnectPage } from '../pages/scanner/MobileScannerConnectPage';
 
 import { PERMISSIONS } from '../utils/permissions';
-import { ROLE_DEFINITIONS } from '../utils/roles';
+import { ROLE_DEFINITIONS, ROLES } from '../utils/roles';
 import { useAuth } from '../hooks/useAuth';
 
 const IndexRedirect = () => {
@@ -122,7 +122,7 @@ export const AppRoutes = () => {
         <Route
           path="manual"
           element={
-            <ProtectedRoute requiredAnyPermission={[PERMISSIONS.ORDERS_VIEW, PERMISSIONS.POS_VIEW, PERMISSIONS.CUSTOMERS_VIEW, PERMISSIONS.MANUAL_ACCESS]}>
+            <ProtectedRoute excludedRoles={[ROLES.PACKING_STAFF]} requiredAnyPermission={[PERMISSIONS.ORDERS_VIEW, PERMISSIONS.POS_VIEW, PERMISSIONS.CUSTOMERS_VIEW, PERMISSIONS.MANUAL_ACCESS]}>
               <ManualLandingPage />
             </ProtectedRoute>
           }
@@ -138,7 +138,7 @@ export const AppRoutes = () => {
         <Route
           path="orders/create-manual-order"
           element={
-            <ProtectedRoute requiredAnyPermission={[PERMISSIONS.ORDERS_VIEW, PERMISSIONS.POS_VIEW, PERMISSIONS.MANUAL_ACCESS]}>
+            <ProtectedRoute excludedRoles={[ROLES.PACKING_STAFF]} requiredAnyPermission={[PERMISSIONS.ORDERS_VIEW, PERMISSIONS.POS_VIEW, PERMISSIONS.MANUAL_ACCESS]}>
               <CreateManualOrderPage />
             </ProtectedRoute>
           }
@@ -146,7 +146,7 @@ export const AppRoutes = () => {
         <Route
           path="manual-orders"
           element={
-            <ProtectedRoute requiredAnyPermission={[PERMISSIONS.ORDERS_VIEW, PERMISSIONS.MANUAL_ACCESS]}>
+            <ProtectedRoute excludedRoles={[ROLES.PACKING_STAFF]} requiredAnyPermission={[PERMISSIONS.ORDERS_VIEW, PERMISSIONS.MANUAL_ACCESS]}>
               <ManualOrdersPage />
             </ProtectedRoute>
           }
@@ -162,7 +162,7 @@ export const AppRoutes = () => {
         <Route
           path="manual-customers"
           element={
-            <ProtectedRoute requiredAnyPermission={[PERMISSIONS.CUSTOMERS_VIEW, PERMISSIONS.MANUAL_ACCESS]}>
+            <ProtectedRoute excludedRoles={[ROLES.PACKING_STAFF]} requiredAnyPermission={[PERMISSIONS.CUSTOMERS_VIEW, PERMISSIONS.MANUAL_ACCESS]}>
               <ManualCustomersPage />
             </ProtectedRoute>
           }
@@ -170,7 +170,7 @@ export const AppRoutes = () => {
         <Route
           path="manual-balance-credit"
           element={
-            <ProtectedRoute requiredAnyPermission={[PERMISSIONS.CUSTOMERS_VIEW, PERMISSIONS.MANUAL_ACCESS]}>
+            <ProtectedRoute excludedRoles={[ROLES.PACKING_STAFF]} requiredAnyPermission={[PERMISSIONS.CUSTOMERS_VIEW, PERMISSIONS.MANUAL_ACCESS]}>
               <BalanceCreditManagementPage />
             </ProtectedRoute>
           }

@@ -1,12 +1,51 @@
-import { collection, doc, getDocs, getDoc, setDoc, updateDoc, addDoc, deleteDoc, serverTimestamp, writeBatch } from 'firebase/firestore';
-import { db, isFirebaseConfigured } from './config';
+import { collection, doc, getDocs, getDoc, query, where, limit, setDoc, updateDoc, addDoc, deleteDoc, serverTimestamp, writeBatch, increment } from 'firebase/firestore';
+import { db, functions, isFirebaseConfigured } from './config';
 import { COLLECTIONS } from './collections';
 import { INITIAL_DELIVERY_AGENTS, INITIAL_DELIVERY_BATCHES } from '../data/deliveryAndMarketingSeedData';
 import { logActivity } from './auditLogger';
+import { httpsCallable } from 'firebase/functions';
 
 const AGENTS_STORAGE_KEY = 'grocery_admin_delivery_agents_v4';
 const BATCHES_STORAGE_KEY = 'grocery_admin_delivery_batches_v4';
 const COD_STORAGE_KEY = 'grocery_admin_cod_collections_v4';
+
+export const prepareDeliveryOtpChallenge = async (batchId, orderId) => {
+  if (!isFirebaseConfigured) {
+    throw new Error('Secure delivery OTP requires a configured Firebase project.');
+  }
+  const prepareChallenge = httpsCallable(functions, 'prepareDeliveryOtpChallenge');
+  return prepareChallenge({ batchId, orderId });
+};
+
+export const verifyDeliveryOtp = async ({ batchId, orderId, customerAuthToken, codCollectedAmount, proofPhotoUrl }) => {
+  if (!isFirebaseConfigured) {
+    throw new Error('Secure delivery OTP requires a configured Firebase project.');
+  }
+  const verifyOtp = httpsCallable(functions, 'verifyDeliveryOtp');
+  return verifyOtp({ batchId, orderId, customerAuthToken, codCollectedAmount, proofPhotoUrl });
+};
+
+export const markDeliveryStopReached = async (batchId, orderId) => {
+  if (!isFirebaseConfigured) {
+    throw new Error('Delivery stop updates require a configured Firebase project.');
+  }
+  const markReached = httpsCallable(functions, 'markDeliveryStopReached');
+  return markReached({ batchId, orderId });
+};
+
+export const markDeliveryStopFailed = async (batchId, orderId, failureReason, failureNotes) => {
+  if (!isFirebaseConfigured) {
+    throw new Error('Delivery stop updates require a configured Firebase project.');
+  }
+  const markFailed = httpsCallable(functions, 'markDeliveryStopFailed');
+  return markFailed({ batchId, orderId, failureReason, failureNotes });
+};
+
+const normalizeDeliveryAgent = (agent) => ({
+  ...agent,
+  email: agent.email || agent.emailAddress || agent.userEmail || '',
+  phone: agent.phone || agent.mobile || agent.mobileNumber || agent.phoneNumber || ''
+});
 
 const getStoredAgents = () => {
   try {
@@ -54,7 +93,7 @@ const saveStoredBatches = (batches) => {
  */
 export const getAllDeliveryAgents = async () => {
   if (!isFirebaseConfigured) {
-    return getStoredAgents();
+    return getStoredAgents().map(normalizeDeliveryAgent);
   }
 
   try {
@@ -62,10 +101,10 @@ export const getAllDeliveryAgents = async () => {
     if (snap.empty) {
       return [];
     }
-    return snap.docs.map(d => ({ id: d.id, ...d.data() }));
+    return snap.docs.map(d => normalizeDeliveryAgent({ id: d.id, ...d.data() }));
   } catch (err) {
     console.warn('Firestore agents fetch failed, falling back to local storage:', err);
-    return getStoredAgents();
+    return getStoredAgents().map(normalizeDeliveryAgent);
   }
 };
 
@@ -75,6 +114,8 @@ export const getAllDeliveryAgents = async () => {
 export const createDeliveryAgent = async (agentData, user) => {
   const newAgent = {
     ...agentData,
+    email: agentData.email || agentData.emailAddress || agentData.userEmail || '',
+    phone: agentData.phone || agentData.mobile || agentData.mobileNumber || agentData.phoneNumber || '',
     id: agentData.id || `agent-${Date.now().toString().slice(-4)}`,
     status: agentData.status || 'available',
     assignedOrdersCount: 0,
@@ -82,7 +123,6 @@ export const createDeliveryAgent = async (agentData, user) => {
     failedToday: 0,
     codCollectedToday: 0,
     codDepositedToday: 0,
-    rating: 5.0,
     currentBatchId: null,
     createdAt: new Date().toISOString()
   };
@@ -133,7 +173,7 @@ export const ensureDeliveryAgentRegistered = async (user) => {
       ...agents[existingIndex],
       id: agentId,
       name: user.displayName || user.name || agents[existingIndex].name,
-      email: user.email || agents[existingIndex].email,
+      email: user.email || agents[existingIndex].email || agents[existingIndex].emailAddress || '',
       phone: user.phone || agents[existingIndex].phone,
       vehicleNumber: user.vehicleNumber || agents[existingIndex].vehicleNumber
     };
@@ -143,18 +183,17 @@ export const ensureDeliveryAgentRegistered = async (user) => {
     const newAgent = {
       id: agentId,
       name: user.displayName || user.name || 'New Delivery Agent',
-      email: user.email || '',
-      phone: user.phone || '+91 98401 22334',
+      email: user.email || user.emailAddress || '',
+      phone: user.phone || '',
       status: 'available',
       vehicleType: user.vehicleType || 'two_wheeler',
-      vehicleNumber: user.vehicleNumber || ('TN 37 CB ' + Math.floor(1000 + Math.random() * 9000)),
-      zone: user.zone || 'Coimbatore Hub',
+      vehicleNumber: user.vehicleNumber || '',
+      zone: user.zone || '',
       assignedOrdersCount: 0,
       completedToday: 0,
       failedToday: 0,
       codCollectedToday: 0,
       codDepositedToday: 0,
-      rating: 5.0,
       currentBatchId: null,
       createdAt: new Date().toISOString()
     };
@@ -246,7 +285,7 @@ export const getAllDeliveryBatches = async () => {
  */
 export const validateBatchCapacity = (orders, agentVehicle = 'two_wheeler', customMaxOrders = 20, customMaxWeight = 50) => {
   const totalOrders = orders.length;
-  const totalWeight = orders.reduce((sum, ord) => sum + (ord.totalWeightKg || (ord.itemCount || 3) * 1.5), 0);
+  const totalWeight = orders.reduce((sum, ord) => sum + Number(ord.totalWeightKg ?? ord.weightKg ?? 0), 0);
   const totalCod = orders.reduce((sum, ord) => ord.paymentMethod === 'COD' ? sum + Number(ord.totalAmount || 0) : sum, 0);
 
   const errors = [];
@@ -270,13 +309,32 @@ export const validateBatchCapacity = (orders, agentVehicle = 'two_wheeler', cust
  * Create a new delivery batch
  */
 export const createDeliveryBatch = async (batchData, user) => {
+  const stops = batchData.stops || [];
+  const invalidWeightStop = stops.find((stop) =>
+    stop.weightComplete === false || !Number.isFinite(Number(stop.weightKg)) || Number(stop.weightKg) <= 0
+  );
+  if (invalidWeightStop) {
+    throw new Error(`Product weight is missing for order ${invalidWeightStop.orderId}. Update the order's product weight data before dispatching.`);
+  }
+  const missingPhoneStop = stops.find((stop) => !String(stop.phone || '').trim());
+  if (missingPhoneStop) {
+    throw new Error(`Customer phone number is missing for order ${missingPhoneStop.orderId}. Add the customer's number before dispatching.`);
+  }
+  const totalWeightKg = Number(stops.reduce((sum, stop) => sum + Number(stop.weightKg), 0).toFixed(3));
+  const totalCodExpected = Number(stops.reduce((sum, stop) =>
+    sum + (String(stop.paymentMethod || '').toUpperCase() === 'COD' ? Number(stop.codAmount || 0) : 0), 0
+  ).toFixed(2));
+
   const newBatch = {
     ...batchData,
+    totalWeightKg,
+    totalCodExpected,
+    agentEmail: batchData.agentEmail || batchData.agent?.email || batchData.agent?.emailAddress || '',
     id: batchData.id || `batch-cbe-${Date.now().toString().slice(-4)}`,
     batchNumber: batchData.batchNumber || `BATCH-${new Date().toISOString().slice(0, 10).replace(/-/g, '')}-${Math.floor(100 + Math.random() * 900)}`,
     status: batchData.status || 'assigned', // 'draft' | 'assigned' | 'in_transit' | 'completed'
     createdAt: new Date().toISOString(),
-    stops: batchData.stops.map((stop, idx) => ({
+    stops: stops.map((stop, idx) => ({
       ...stop,
       sequenceNumber: idx + 1,
       status: stop.status || 'pending',
@@ -323,6 +381,14 @@ export const createDeliveryBatch = async (batchData, user) => {
           updatedAt: serverTimestamp()
         });
       });
+      if (newBatch.agentId) {
+        batch.set(doc(db, COLLECTIONS.DELIVERY_AGENTS, newBatch.agentId), {
+          status: 'on_delivery',
+          currentBatchId: newBatch.id,
+          assignedOrdersCount: increment(newBatch.totalOrders || newBatch.stops.length),
+          updatedAt: serverTimestamp()
+        }, { merge: true });
+      }
       await batch.commit();
     } catch (err) {
       console.error('Firestore dispatch batch/order update failed:', err);
@@ -409,10 +475,50 @@ export const reorderBatchStops = async (batchId, newOrderedStops, user) => {
  */
 export const updateStopDeliveryStatus = async (batchId, orderId, { status, failureReason, failureNotes, otpCode, proofPhotoUrl, codCollectedAmount }, user) => {
   const batches = getStoredBatches();
-  const bIndex = batches.findIndex(b => b.id === batchId);
-  if (bIndex === -1) throw new Error('Batch not found');
+  let bIndex = batches.findIndex(b => b.id === batchId);
+  let batch = bIndex >= 0 ? batches[bIndex] : null;
+  let firestoreDocumentId = batchId;
 
-  const batch = batches[bIndex];
+  // Firestore is the source of truth when configured. The browser's local
+  // cache may be empty (for example after clearing site data or on another device).
+  if (isFirebaseConfigured) {
+    try {
+      let batchSnapshot = await getDoc(doc(db, COLLECTIONS.DELIVERY_BATCHES, batchId));
+      if (!batchSnapshot.exists()) {
+        const matchingBatches = await getDocs(query(
+          collection(db, COLLECTIONS.DELIVERY_BATCHES),
+          where('id', '==', batchId),
+          limit(1)
+        ));
+        batchSnapshot = matchingBatches.docs[0] || batchSnapshot;
+      }
+      if (batchSnapshot.exists()) {
+        firestoreDocumentId = batchSnapshot.id;
+        const firestoreBatch = batchSnapshot.data();
+        batch = {
+          ...firestoreBatch,
+          id: batchSnapshot.id,
+          createdAt: typeof firestoreBatch.createdAt?.toDate === 'function'
+            ? firestoreBatch.createdAt.toDate().toISOString()
+            : firestoreBatch.createdAt
+        };
+        bIndex = batches.findIndex((storedBatch) => storedBatch.id === batchId);
+        if (bIndex === -1) {
+          bIndex = batches.length;
+          batches.push(batch);
+        } else {
+          batches[bIndex] = batch;
+        }
+      }
+    } catch (err) {
+      if (bIndex === -1) {
+        throw new Error(`Could not load delivery batch "${batchId}": ${err.message}`);
+      }
+      console.warn('Firestore batch fetch failed, using the locally stored batch:', err);
+    }
+  }
+
+  if (bIndex === -1 || !batch) throw new Error('Batch not found');
   const stopIndex = batch.stops.findIndex(s => s.orderId === orderId);
   if (stopIndex === -1) throw new Error('Order stop not found in this batch');
 
@@ -471,7 +577,7 @@ export const updateStopDeliveryStatus = async (batchId, orderId, { status, failu
 
   if (isFirebaseConfigured) {
     try {
-      await updateDoc(doc(db, COLLECTIONS.DELIVERY_BATCHES, batchId), {
+      await updateDoc(doc(db, COLLECTIONS.DELIVERY_BATCHES, firestoreDocumentId), {
         stops: batch.stops,
         status: batch.status,
         totalCodCollected: batch.totalCodCollected || 0,

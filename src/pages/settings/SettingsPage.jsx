@@ -16,6 +16,7 @@ import { isFirebaseConfigured, db } from '../../firebase/config';
 import { COLLECTIONS } from '../../firebase/collections';
 import { doc, getDoc, serverTimestamp, setDoc } from 'firebase/firestore';
 import { createProductExcelTemplate } from '../../utils/productExcel';
+import { notifyBusinessSettingsUpdated } from '../../firebase/businessSettingsService';
 
 const SETTINGS_LOCAL_KEY = 'grocery_admin_business_settings_v5';
 
@@ -127,6 +128,7 @@ export const SettingsPage = () => {
           updatedAt: serverTimestamp()
         }, { merge: true });
       }
+      notifyBusinessSettingsUpdated(settings);
 
       await logActivity(
         currentUser || { id: 'admin', name: 'Super Admin' },
@@ -492,7 +494,7 @@ export const SettingsPage = () => {
         {activeSection === 'delivery' && (
           <div className="bg-white rounded-2xl border border-slate-200 p-6 shadow-xs space-y-4">
             <div className="flex items-center justify-between pb-3 border-b border-slate-100">
-              <h3 className="text-sm font-bold text-slate-900">Coimbatore Delivery Zones & Vehicle Limits</h3>
+              <h3 className="text-sm font-bold text-slate-900">Delivery Zones & Vehicle Limits</h3>
               <span className="text-xs text-slate-400">Enforces dispatch capacity and delivery slots</span>
             </div>
 

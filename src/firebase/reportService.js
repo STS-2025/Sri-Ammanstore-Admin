@@ -29,6 +29,19 @@ export const getComprehensiveReportData = async () => {
   const pendingOrders = orders.filter(o => o.status !== 'delivered' && o.status !== 'cancelled' && o.status !== 'returned');
   const deliveredRevenue = deliveredOrders.reduce((sum, o) => sum + Number(o.totalAmount || 0), 0);
   const aov = orders.length > 0 ? Math.round(totalSales / orders.length) : 0;
+  const deliveryDurations = deliveredOrders
+    .map((order) => {
+      if (!order.createdAt || !order.deliveredAt) return null;
+      const asDate = (value) => typeof value?.toDate === 'function' ? value.toDate() : new Date(value);
+      const createdAt = asDate(order.createdAt);
+      const deliveredAt = asDate(order.deliveredAt);
+      const durationMinutes = (deliveredAt - createdAt) / 60000;
+      return Number.isFinite(durationMinutes) && durationMinutes >= 0 ? durationMinutes : null;
+    })
+    .filter((duration) => duration !== null);
+  const averageDeliveryMinutes = deliveryDurations.length
+    ? Math.round(deliveryDurations.reduce((sum, duration) => sum + duration, 0) / deliveryDurations.length)
+    : null;
 
   // 2. Product Performance
   const productSalesMap = {};
@@ -45,8 +58,10 @@ export const getComprehensiveReportData = async () => {
             revenue: 0
           };
         }
-        productSalesMap[key].unitsSold += (item.quantity || 1);
-        productSalesMap[key].revenue += (item.totalPrice || ((item.unitPrice || 100) * (item.quantity || 1)));
+        const quantity = Number(item.quantity ?? item.qty ?? 0);
+        const unitPrice = Number(item.unitPrice ?? item.price ?? 0);
+        productSalesMap[key].unitsSold += quantity;
+        productSalesMap[key].revenue += Number(item.totalPrice ?? (unitPrice * quantity));
       });
     }
   });
@@ -93,7 +108,7 @@ export const getComprehensiveReportData = async () => {
   // 4. Delivery Agent Performance
   const agentPerformance = agents.map(ag => {
     const totalRuns = (ag.completedToday || 0) + (ag.failedToday || 0);
-    const successRate = totalRuns > 0 ? Math.round(((ag.completedToday || 0) / totalRuns) * 100) : 100;
+    const successRate = totalRuns > 0 ? Math.round(((ag.completedToday || 0) / totalRuns) * 100) : null;
     return {
       id: ag.id,
       name: ag.name,
@@ -104,7 +119,7 @@ export const getComprehensiveReportData = async () => {
       codDeposited: ag.codDepositedToday || 0,
       pendingCod: Math.max(0, (ag.codCollectedToday || 0) - (ag.codDepositedToday || 0)),
       successRate,
-      rating: ag.rating || 5.0
+      rating: ag.rating ?? null
     };
   });
 
@@ -125,6 +140,7 @@ export const getComprehensiveReportData = async () => {
       deliveredRevenue,
       totalOrdersCount: orders.length,
       deliveredCount: deliveredOrders.length,
+      averageDeliveryMinutes,
       cancelledCount: cancelledOrders.length,
       pendingCount: pendingOrders.length,
       aov,

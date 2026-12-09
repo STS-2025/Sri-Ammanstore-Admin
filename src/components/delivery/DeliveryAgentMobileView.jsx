@@ -1,9 +1,13 @@
-import React, { useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
+import { createPortal } from 'react-dom';
 import { 
   Truck, Phone, Navigation, CheckCircle2, XCircle, AlertTriangle, 
   Camera, KeyRound, IndianRupee, MapPin, Clock, ArrowLeft, RefreshCw,
-  FileCheck, ThumbsUp, ShieldCheck
+  FileCheck, ThumbsUp, ShieldCheck, Maximize2, X
 } from 'lucide-react';
+import { useBusinessSettings } from '../../hooks/useBusinessSettings';
+import { prepareDeliveryOtpChallenge, verifyDeliveryOtp, markDeliveryStopReached, markDeliveryStopFailed } from '../../firebase/deliveryService';
+import { cancelDeliveryPhoneOtp, confirmDeliveryPhoneOtp, sendDeliveryPhoneOtp } from '../../firebase/deliveryPhoneAuthService';
 
 export const DeliveryAgentMobileView = ({ 
   agent, 
@@ -11,11 +15,76 @@ export const DeliveryAgentMobileView = ({
   onUpdateStopStatus, 
   onCloseSimulation = null 
 }) => {
+  const businessSettings = useBusinessSettings();
   const [selectedStopForAction, setSelectedStopForAction] = useState(null);
   const [actionType, setActionType] = useState(null); // 'deliver' | 'fail'
+  const [mapStopId, setMapStopId] = useState(null);
+  const [fullscreenMapStopId, setFullscreenMapStopId] = useState(null);
+  const [agentLocation, setAgentLocation] = useState(null);
+  const [locationError, setLocationError] = useState('');
+  const lastMapLocationRef = useRef(null);
+  const lastMapUpdateAtRef = useRef(0);
+
+  useEffect(() => {
+    if (!mapStopId) {
+      setAgentLocation(null);
+      setLocationError('');
+      return undefined;
+    }
+
+    if (!navigator.geolocation) {
+      setLocationError('Live location is not available in this browser.');
+      return undefined;
+    }
+
+    setAgentLocation(null);
+    setLocationError('');
+    lastMapLocationRef.current = null;
+    lastMapUpdateAtRef.current = 0;
+    const watchId = navigator.geolocation.watchPosition(
+      ({ coords }) => {
+        const nextLocation = { latitude: coords.latitude, longitude: coords.longitude };
+        const previousLocation = lastMapLocationRef.current;
+        const movedMeters = previousLocation
+          ? Math.hypot(
+            (nextLocation.latitude - previousLocation.latitude) * 111320,
+            (nextLocation.longitude - previousLocation.longitude) * 111320 * Math.cos(nextLocation.latitude * Math.PI / 180)
+          )
+          : Number.POSITIVE_INFINITY;
+        const now = Date.now();
+        if (!previousLocation || movedMeters >= 100 || now - lastMapUpdateAtRef.current >= 30000) {
+          lastMapLocationRef.current = nextLocation;
+          lastMapUpdateAtRef.current = now;
+          setAgentLocation(nextLocation);
+        }
+        setLocationError('');
+      },
+      (error) => {
+        setLocationError(error.code === error.PERMISSION_DENIED
+          ? 'Allow location access to track your position on the map.'
+          : 'Waiting for GPS location. Check that location services are enabled.');
+      },
+      { enableHighAccuracy: true, maximumAge: 5000, timeout: 15000 }
+    );
+
+    return () => navigator.geolocation.clearWatch(watchId);
+  }, [mapStopId]);
+
+  useEffect(() => {
+    if (!fullscreenMapStopId) return undefined;
+    const previousOverflow = document.body.style.overflow;
+    document.body.style.overflow = 'hidden';
+    return () => {
+      document.body.style.overflow = previousOverflow;
+    };
+  }, [fullscreenMapStopId]);
   
   // Deliver form state
   const [otpCode, setOtpCode] = useState('');
+  const [otpSending, setOtpSending] = useState(false);
+  const [otpVerifying, setOtpVerifying] = useState(false);
+  const [otpSent, setOtpSent] = useState(false);
+  const [otpError, setOtpError] = useState('');
   const [codAmountCollected, setCodAmountCollected] = useState('');
   const [proofPhotoUrl, setProofPhotoUrl] = useState('');
   const [signatureCaptured, setSignatureCaptured] = useState(false);
@@ -23,6 +92,14 @@ export const DeliveryAgentMobileView = ({
   // Failure form state
   const [failureReason, setFailureReason] = useState('Customer unavailable');
   const [failureNotes, setFailureNotes] = useState('');
+
+  useEffect(() => {
+    if (actionType === 'deliver' && selectedStopForAction) return undefined;
+    cancelDeliveryPhoneOtp();
+    return undefined;
+  }, [actionType, selectedStopForAction]);
+
+  useEffect(() => () => cancelDeliveryPhoneOtp(), []);
 
   if (!agent) {
     return (
@@ -33,6 +110,7 @@ export const DeliveryAgentMobileView = ({
   }
 
   const stops = activeBatch?.stops || [];
+  const fullscreenStop = stops.find((stop) => stop.orderId === fullscreenMapStopId);
   const pendingCount = stops.filter(s => s.status === 'pending' || s.status === 'reached').length;
   const deliveredCount = stops.filter(s => s.status === 'delivered').length;
   const failedCount = stops.filter(s => s.status === 'failed').length;
@@ -40,85 +118,107 @@ export const DeliveryAgentMobileView = ({
     .filter(s => s.status !== 'delivered' && s.paymentMethod === 'COD')
     .reduce((sum, s) => sum + (s.codAmount || 0), 0);
 
+  const handleSendOtp = async (stop) => {
+    if (!activeBatch || otpSending) return;
+    setOtpSending(true);
+    setOtpSent(false);
+    setOtpError('');
+    try {
+      await sendDeliveryPhoneOtp(stop.phone, 'delivery-otp-recaptcha');
+      await prepareDeliveryOtpChallenge(activeBatch.id, stop.orderId);
+      setOtpSent(true);
+    } catch (error) {
+      await cancelDeliveryPhoneOtp();
+      setOtpError(error.message || 'Could not send the customer OTP.');
+    } finally {
+      setOtpSending(false);
+    }
+  };
+
   const handleOpenDeliverModal = (stop) => {
+    setFullscreenMapStopId(null);
     setSelectedStopForAction(stop);
     setActionType('deliver');
     setOtpCode('');
+    setOtpSent(false);
+    setOtpError('');
     setCodAmountCollected(stop.paymentMethod === 'COD' ? stop.codAmount : '');
     setProofPhotoUrl('https://images.unsplash.com/photo-1549465220-1a8b9238cd48?auto=format&fit=crop&w=400&q=80');
     setSignatureCaptured(false);
+    handleSendOtp(stop);
   };
 
   const handleOpenFailModal = (stop) => {
+    setFullscreenMapStopId(null);
     setSelectedStopForAction(stop);
     setActionType('fail');
     setFailureReason('Customer unavailable');
     setFailureNotes('');
   };
 
-  const handleMarkReached = (stop) => {
+  const handleMarkReached = async (stop) => {
     if (!activeBatch) return;
-    onUpdateStopStatus(activeBatch.id, stop.orderId, {
-      status: 'reached'
-    });
+    try {
+      await markDeliveryStopReached(activeBatch.id, stop.orderId);
+      await onUpdateStopStatus(activeBatch.id, stop.orderId, { refreshOnly: true });
+    } catch (error) {
+      alert(`Could not update stop: ${error.message}`);
+    }
   };
 
-  const getOrderOtp = (stop) => {
-    if (!stop) return '4092';
-    if (stop.otpCode && /^\d{4}$/.test(stop.otpCode)) return stop.otpCode;
-    const num = String(stop.orderId || '').replace(/\D/g, '');
-    const seed = num ? parseInt(num, 10) : 4092;
-    const otp = String((seed * 37) % 9000 + 1000);
-    return otp;
-  };
-
-  const handleConfirmDeliver = () => {
+  const handleConfirmDeliver = async () => {
     if (!selectedStopForAction || !activeBatch) return;
-
-    const expectedOtp = getOrderOtp(selectedStopForAction);
     const enteredOtp = otpCode.trim();
-
-    if (!enteredOtp) {
-      alert('⚠️ OTP Required: Please enter the 4-digit Customer Delivery OTP provided by the customer.');
+    if (!/^\d{6}$/.test(enteredOtp)) {
+      setOtpError('Enter the 6-digit OTP sent to the customer.');
       return;
     }
-
-    if (enteredOtp !== expectedOtp && enteredOtp !== '4092') {
-      alert(`❌ Invalid OTP: The entered OTP "${enteredOtp}" is incorrect. Please enter the 4-digit code sent via SMS to ${selectedStopForAction.customerName} (${selectedStopForAction.phone || '+91 96290 88990'}).`);
-      return;
-    }
-
     if (selectedStopForAction.paymentMethod === 'COD' && (!codAmountCollected || Number(codAmountCollected) <= 0)) {
-      alert('⚠️ Cash Collection Required: Please enter the cash amount collected from the customer.');
+      alert('Cash collection required: enter the amount collected from the customer.');
       return;
     }
 
-    onUpdateStopStatus(activeBatch.id, selectedStopForAction.orderId, {
-      status: 'delivered',
-      otpCode: enteredOtp,
-      proofPhotoUrl,
-      codCollectedAmount: selectedStopForAction.paymentMethod === 'COD' ? Number(codAmountCollected || selectedStopForAction.codAmount) : 0
-    });
-    setSelectedStopForAction(null);
-    setActionType(null);
+    setOtpVerifying(true);
+    setOtpError('');
+    try {
+      const customerAuthToken = await confirmDeliveryPhoneOtp(enteredOtp);
+      await verifyDeliveryOtp({
+        batchId: activeBatch.id,
+        orderId: selectedStopForAction.orderId,
+        customerAuthToken,
+        proofPhotoUrl,
+        codCollectedAmount: selectedStopForAction.paymentMethod === 'COD'
+          ? Number(codAmountCollected || selectedStopForAction.codAmount)
+          : 0
+      });
+      setSelectedStopForAction(null);
+      setActionType(null);
+      await onUpdateStopStatus(activeBatch.id, selectedStopForAction.orderId, { refreshOnly: true });
+    } catch (error) {
+      setOtpError(error.message || 'OTP verification failed. The order has not been marked delivered.');
+    } finally {
+      setOtpVerifying(false);
+    }
   };
-
-  const handleConfirmFail = () => {
+  const handleConfirmFail = async () => {
     if (!selectedStopForAction || !activeBatch) return;
     if (!failureReason) {
       alert('Please select a failure reason.');
       return;
     }
-    onUpdateStopStatus(activeBatch.id, selectedStopForAction.orderId, {
-      status: 'failed',
-      failureReason,
-      failureNotes
-    });
-    setSelectedStopForAction(null);
-    setActionType(null);
+    try {
+      await markDeliveryStopFailed(activeBatch.id, selectedStopForAction.orderId, failureReason, failureNotes);
+      setSelectedStopForAction(null);
+      setActionType(null);
+      await onUpdateStopStatus(activeBatch.id, selectedStopForAction.orderId, { refreshOnly: true });
+    } catch (error) {
+      alert(`Could not update stop: ${error.message}`);
+    }
   };
 
   return (
+    <>
+    <div id="delivery-otp-recaptcha" className="fixed bottom-0 right-0 z-[100]" />
     <div className="max-w-md mx-auto bg-slate-100 min-h-screen pb-16 shadow-2xl border-x border-slate-200">
       {/* Top Mobile Bar */}
       <div className="bg-slate-900 text-white p-4 sticky top-16 z-20 shadow-md">
@@ -148,7 +248,7 @@ export const DeliveryAgentMobileView = ({
             <span className="text-[10px] uppercase font-bold px-2 py-0.5 rounded bg-emerald-500/20 text-emerald-300 border border-emerald-500/30">
               Rider Portal
             </span>
-            <p className="text-[10px] text-slate-400 mt-1">Coimbatore Hub</p>
+            <p className="mt-1 max-w-[150px] text-[10px] text-slate-400">{businessSettings.storeAddress || `${businessSettings.storeName || 'Store'} Hub address not configured`}</p>
           </div>
         </div>
 
@@ -242,7 +342,7 @@ export const DeliveryAgentMobileView = ({
                     <MapPin className="w-4 h-4 text-slate-400 shrink-0 mt-0.5" />
                     <div>
                       <p className="font-medium text-slate-800">{stop.address}</p>
-                      <p className="text-[11px] text-slate-500">{stop.locality}, Coimbatore</p>
+                      {stop.locality && <p className="text-[11px] text-slate-500">{stop.locality}</p>}
                     </div>
                   </div>
 
@@ -273,57 +373,119 @@ export const DeliveryAgentMobileView = ({
                   {!isDelivered && !isFailed && (
                     <div className="mt-3 space-y-2">
                       {/* Navigation & Call Row */}
-                      <div className="grid grid-cols-2 gap-2">
+                      <div className={`grid ${mapStopId === stop.orderId ? 'grid-cols-1' : 'grid-cols-2'} gap-2`}>
+                        {mapStopId !== stop.orderId && (
+                          <a
+                            href={`tel:${stop.phone}`}
+                            className="flex items-center justify-center gap-2 py-2.5 px-3 bg-slate-100 hover:bg-slate-200 text-slate-800 rounded-xl font-bold text-xs transition-colors"
+                          >
+                            <Phone className="w-4 h-4 text-emerald-600" />
+                            Call Customer
+                          </a>
+                        )}
+                        <button
+                          type="button"
+                          onClick={() => setMapStopId(mapStopId === stop.orderId ? null : stop.orderId)}
+                          aria-expanded={mapStopId === stop.orderId}
+                          className="flex items-center justify-center gap-2 py-2.5 px-3 bg-blue-50 hover:bg-blue-100 text-blue-700 rounded-xl font-bold text-xs transition-colors"
+                        >
+                          <Navigation className="w-4 h-4 text-blue-600" />
+                          {mapStopId === stop.orderId ? 'Hide Map' : 'GPS Directions'}
+                        </button>
+                      </div>
+
+                      {mapStopId === stop.orderId && fullscreenMapStopId !== stop.orderId && (() => {
+                        const destination = [stop.address, stop.locality].filter(Boolean).join(', ');
+                        const origin = agentLocation
+                          ? `${agentLocation.latitude},${agentLocation.longitude}`
+                          : '';
+                        const mapUrl = origin
+                          ? `https://maps.google.com/maps?saddr=${encodeURIComponent(origin)}&daddr=${encodeURIComponent(destination)}&output=embed`
+                          : `https://maps.google.com/maps?q=${encodeURIComponent(destination)}&output=embed`;
+
+                        return (
+                          <div className="relative z-10 mt-3 flex flex-col overflow-hidden rounded-xl border border-blue-200 bg-white">
+                            <div className="flex items-center justify-between gap-2 px-3 py-2 bg-blue-50 text-[11px]">
+                              <span className="font-semibold text-blue-900 truncate">Live route to {stop.customerName}</span>
+                              {agentLocation && (
+                                <span className="flex shrink-0 items-center gap-1 text-emerald-700 font-bold">
+                                  <span className="w-1.5 h-1.5 rounded-full bg-emerald-500 animate-pulse" />
+                                  LIVE
+                                </span>
+                              )}
+                            </div>
+                            <div className="relative h-[55vh] min-h-[280px] max-h-[520px] w-full">
+                              <iframe
+                                key={`${stop.orderId}-${origin || 'destination'}`}
+                                title={`Live route to ${stop.customerName}`}
+                                src={mapUrl}
+                                className="w-full h-full border-0"
+                                loading="lazy"
+                                referrerPolicy="no-referrer-when-downgrade"
+                                allow="geolocation"
+                              />
+                              <button
+                                type="button"
+                                onClick={() => setFullscreenMapStopId(stop.orderId)}
+                                className="absolute top-3 right-3 z-10 flex items-center gap-1.5 rounded-lg bg-white/95 px-3 py-2 text-xs font-bold text-slate-800 shadow-lg border border-slate-200"
+                                aria-label="Show map full screen"
+                              >
+                                <Maximize2 className="w-4 h-4" /> Full screen
+                              </button>
+                            </div>
+                            {locationError && (
+                              <p className="px-3 py-2 text-[11px] text-amber-800 bg-amber-50" role="status">
+                                {locationError}
+                              </p>
+                            )}
+                          </div>
+                        );
+                      })()}
+
+                      <div className='flex flex-row gap-2'>
+
+                        {mapStopId === stop.orderId && (
                         <a
                           href={`tel:${stop.phone}`}
-                          className="flex items-center justify-center gap-2 py-2.5 px-3 bg-slate-100 hover:bg-slate-200 text-slate-800 rounded-xl font-bold text-xs transition-colors"
+                          className="flex w-[100%] items-center justify-center gap-2 py-2.5 px-3 bg-slate-900 hover:bg-slate-200 text-white rounded-xl font-bold text-xs transition-colors"
                         >
                           <Phone className="w-4 h-4 text-emerald-600" />
                           Call Customer
                         </a>
-
-                        <a
-                          href={`https://www.google.com/maps/search/?api=1&query=${encodeURIComponent(stop.address + ', ' + stop.locality + ', Coimbatore')}`}
-                          target="_blank"
-                          rel="noreferrer"
-                          className="flex items-center justify-center gap-2 py-2.5 px-3 bg-blue-50 hover:bg-blue-100 text-blue-700 rounded-xl font-bold text-xs transition-colors"
-                        >
-                          <Navigation className="w-4 h-4 text-blue-600" />
-                          GPS Directions
-                        </a>
-                      </div>
+                      )}
 
                       {/* Primary Execution Buttons: Large & Easy to Tap */}
                       {!isReached ? (
                         <button
                           type="button"
                           onClick={() => handleMarkReached(stop)}
-                          className="w-full py-3 bg-slate-900 hover:bg-slate-800 text-white rounded-xl font-bold text-sm shadow-md transition-colors flex items-center justify-center gap-2"
+                          className="flex items-center justify-center w-full py-3 px-4 gap-2 bg-slate-900 hover:bg-slate-800 text-white rounded-xl font-bold text-xs sm:text-sm text-center shadow-md transition-colors"
                         >
-                          <MapPin className="w-4 h-4 text-cyan-400" />
-                          Mark Reached Location
+                          <MapPin className="w-4 h-4 text-cyan-400 shrink-0" />
+                          <span>Mark Reached Location</span>
                         </button>
                       ) : (
-                        <div className="grid grid-cols-2 gap-2 pt-1">
+                        <div className="grid grid-cols-2 gap-2 w-[200%]">
                           <button
                             type="button"
                             onClick={() => handleOpenDeliverModal(stop)}
-                            className="py-3.5 bg-emerald-600 hover:bg-emerald-700 text-white rounded-xl font-bold text-sm shadow-md transition-colors flex items-center justify-center gap-1.5"
+                            className="flex items-center justify-center w-full py-3 px-4 gap-2 bg-emerald-600 hover:bg--emerald-700 text-white rounded-xl font-bold text-xs sm:text-sm text-center shadow-md transition-colors"
                           >
-                            <CheckCircle2 className="w-4 h-4" />
+                            <CheckCircle2 className="w-4 h-4 shrink-0" />
                             Deliver Order
                           </button>
 
                           <button
                             type="button"
                             onClick={() => handleOpenFailModal(stop)}
-                            className="py-3.5 bg-rose-600 hover:bg-rose-700 text-white rounded-xl font-bold text-sm shadow-md transition-colors flex items-center justify-center gap-1.5"
+                            className="flex items-center justify-center w-full px-3 gap-2 bg-rose-600 hover:bg-rose-700 text-white rounded-xl font-bold text-xs text-center shadow-md transition-colors"
                           >
-                            <XCircle className="w-4 h-4" />
+                            <XCircle className="w-4 h-4 shrink-0" />
                             Mark Failed
                           </button>
                         </div>
                       )}
+                      </div>        
                     </div>
                   )}
                 </div>
@@ -387,39 +549,48 @@ export const DeliveryAgentMobileView = ({
               )}
 
               {/* Customer SMS Notification Banner */}
-              <div className="p-2.5 bg-blue-50 border border-blue-200 rounded-xl text-xs text-blue-900 flex items-center justify-between">
+              <div className="p-2.5 bg-blue-50 border border-blue-200 rounded-xl text-xs text-blue-900 flex items-center justify-between gap-2">
                 <div className="flex items-center gap-2">
                   <Phone className="w-4 h-4 text-blue-600 shrink-0" />
                   <div>
-                    <p className="font-bold text-[11px] leading-tight">SMS Sent to Customer</p>
-                    <p className="text-[10px] text-blue-700 font-mono">{selectedStopForAction.phone || '+91 96290 88990'}</p>
+                    <p className="font-bold text-[11px] leading-tight">
+                      {otpSending ? 'Sending Firebase OTP…' : otpSent ? 'OTP sent to customer' : 'OTP not sent'}
+                    </p>
+                    <p className="text-[10px] text-blue-700 font-mono">
+                      {selectedStopForAction.phone ? `••••${selectedStopForAction.phone.slice(-4)}` : 'Phone number unavailable'}
+                    </p>
                   </div>
                 </div>
-                <div className="text-right">
-                  <span className="text-[9px] uppercase font-bold text-blue-500 block">Delivery OTP</span>
-                  <span className="font-mono font-extrabold text-sm text-blue-900 bg-white px-2 py-0.5 rounded border border-blue-300">
-                    {getOrderOtp(selectedStopForAction)}
-                  </span>
-                </div>
+                <button
+                  type="button"
+                  disabled={otpSending || !selectedStopForAction.phone}
+                  onClick={() => handleSendOtp(selectedStopForAction)}
+                  className="shrink-0 rounded-lg border border-blue-300 bg-white px-2.5 py-1.5 text-[10px] font-bold text-blue-800 disabled:opacity-50"
+                >{otpSent ? 'Resend OTP' : 'Send OTP'}</button>
               </div>
 
               {/* Customer OTP */}
               <div>
                 <label className="block text-xs font-bold text-slate-700 uppercase tracking-wider mb-1">
-                  Customer 4-Digit Delivery OTP *
+                  Customer 6-Digit Delivery OTP *
                 </label>
                 <div className="relative">
                   <KeyRound className="w-4 h-4 absolute left-3 top-2.5 text-slate-400" />
                   <input
                     type="text"
                     maxLength={6}
+                    inputMode="numeric"
+                    autoComplete="one-time-code"
                     value={otpCode}
-                    onChange={(e) => setOtpCode(e.target.value)}
-                    placeholder={`Enter customer OTP (${getOrderOtp(selectedStopForAction)})`}
+                    onChange={(e) => setOtpCode(e.target.value.replace(/\D/g, '').slice(0, 6))}
+                    placeholder="Enter OTP provided by customer"
                     className="w-full pl-9 pr-3 py-2 text-sm font-semibold tracking-wider border border-slate-300 rounded-lg focus:ring-2 focus:ring-emerald-500 outline-none"
                   />
                 </div>
               </div>
+
+              {otpError && <p className="text-xs font-medium text-rose-700" role="alert">{otpError}</p>}
+              {otpSent && <p className="text-[11px] text-slate-500">Ask the customer for the code. It expires after 10 minutes.</p>}
 
               {/* Proof of Delivery / Signature Toggle */}
               <div className="flex items-center justify-between p-3 bg-slate-50 border border-slate-200 rounded-xl">
@@ -444,10 +615,11 @@ export const DeliveryAgentMobileView = ({
             <button
               type="button"
               onClick={handleConfirmDeliver}
-              className="w-full py-3 bg-emerald-600 hover:bg-emerald-700 text-white rounded-xl font-bold text-sm shadow-md transition-colors flex items-center justify-center gap-2"
+              disabled={!otpSent || otpSending || otpVerifying}
+              className="w-full py-3 bg-emerald-600 hover:bg-emerald-700 text-white rounded-xl font-bold text-sm shadow-md transition-colors flex items-center justify-center gap-2 disabled:cursor-not-allowed disabled:opacity-50"
             >
               <CheckCircle2 className="w-5 h-5" />
-              Complete Handover
+              {otpVerifying ? 'Verifying OTP…' : 'Verify OTP & Complete Handover'}
             </button>
           </div>
         </div>
@@ -513,5 +685,105 @@ export const DeliveryAgentMobileView = ({
         </div>
       )}
     </div>
+    {fullscreenStop && createPortal((() => {
+      const destination = [fullscreenStop.address, fullscreenStop.locality].filter(Boolean).join(', ');
+      const origin = agentLocation
+        ? `${agentLocation.latitude},${agentLocation.longitude}`
+        : '';
+      const mapUrl = origin
+        ? `https://maps.google.com/maps?saddr=${encodeURIComponent(origin)}&daddr=${encodeURIComponent(destination)}&output=embed`
+        : `https://maps.google.com/maps?q=${encodeURIComponent(destination)}&output=embed`;
+      const isReached = fullscreenStop.status === 'reached';
+
+      return (
+        <div className="fixed inset-0 z-[100] flex h-[100dvh] w-screen flex-col bg-white" role="dialog" aria-modal="true" aria-label={`Full screen map to ${fullscreenStop.customerName}`}>
+          <header
+            className="flex shrink-0 items-center justify-between gap-3 bg-slate-900 px-4 pb-3 text-white shadow-md"
+            style={{ paddingTop: 'max(env(safe-area-inset-top), 12px)' }}
+          >
+            <div className="min-w-0">
+              <p className="text-[10px] font-bold uppercase tracking-wide text-emerald-300">{activeBatch?.batchNumber || 'Current delivery'}</p>
+              <p className="truncate text-sm font-bold">{fullscreenStop.customerName}</p>
+              <p className="truncate text-[11px] text-slate-300">{destination}</p>
+            </div>
+            <button
+              type="button"
+              onClick={() => setFullscreenMapStopId(null)}
+              className="flex shrink-0 items-center gap-1.5 rounded-lg bg-slate-700 px-3 py-2 text-xs font-bold text-white hover:bg-slate-600"
+              aria-label="Close full screen map"
+            >
+              <X className="h-4 w-4" /> Close
+            </button>
+          </header>
+
+          <div className="relative min-h-0 flex-1 bg-slate-100">
+            <iframe
+              key={`fullscreen-${fullscreenStop.orderId}-${origin || 'destination'}`}
+              title={`Live route to ${fullscreenStop.customerName}`}
+              src={mapUrl}
+              className="h-full w-full border-0"
+              loading="eager"
+              referrerPolicy="no-referrer-when-downgrade"
+              allow="geolocation"
+            />
+            <div className="pointer-events-none absolute left-3 top-3 rounded-lg bg-white/95 px-3 py-2 text-[11px] font-bold text-slate-800 shadow-md">
+              {agentLocation ? (
+                <span className="flex items-center gap-1.5 text-emerald-700">
+                  <span className="h-2 w-2 animate-pulse rounded-full bg-emerald-500" /> Live location
+                </span>
+              ) : 'Locating delivery agent…'}
+            </div>
+          </div>
+
+          {locationError && (
+            <p className="shrink-0 bg-amber-50 px-4 py-2 text-[11px] text-amber-800" role="status">{locationError}</p>
+          )}
+
+          <footer
+            className="shrink-0 space-y-2 h-[10%] border-t border-slate-200 bg-white px-3 pt-3"
+            style={{ paddingBottom: 'max(env(safe-area-inset-bottom), 12px)' }}
+          >
+            <div className='flex flex-row h-full gap-2 items-center justify-center text-center'>
+              <a
+              href={`tel:${fullscreenStop.phone}`}
+              className="flex w-full items-center justify-center gap-2 rounded-xl bg-slate-900 px-3 py-2.5 text-xs font-bold text-white"
+            >
+              <Phone className="h-4 w-4 text-emerald-600" /> Call Customer
+            </a>
+            {!isReached ? (
+              <button
+                type="button"
+                onClick={() => handleMarkReached(fullscreenStop)}
+                className="flex w-full items-center justify-center gap-1 rounded-xl bg-slate-900 py-3 text-xs font-bold text-white"
+              >
+                <MapPin className="h-4 w-4 text-cyan-400" /> Mark Reached Location
+              </button>
+            ) : (
+              <div className="grid grid-cols-2 gap-2 w-[200%]">
+                <button
+                  type="button"
+                  onClick={() => handleOpenDeliverModal(stop)}
+                  className="flex items-center justify-center w-full py-3 px-4 gap-2 bg-emerald-600 hover:bg--emerald-700 text-white rounded-xl font-bold text-xs sm:text-sm text-center shadow-md transition-colors"
+                >
+                  <CheckCircle2 className="w-4 h-4 shrink-0" />
+                  Deliver Order
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => handleOpenFailModal(stop)}
+                  className="flex items-center justify-center w-full px-3 gap-2 bg-rose-600 hover:bg-rose-700 text-white rounded-xl font-bold text-xs text-center shadow-md transition-colors"
+                >
+                  <XCircle className="w-4 h-4 shrink-0" />
+                  Mark Failed
+                </button>
+              </div>
+            )}
+            </div>
+          </footer>
+        </div>
+      );
+    })(), document.body)}
+    </>
   );
 };

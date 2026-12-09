@@ -281,6 +281,15 @@ export const createStaffAccount = async ({ email, password, displayName, phone, 
   }
 };
 
+export const createDeliveryAgentAccount = async (accountData) => {
+  if (!isFirebaseConfigured) {
+    throw new Error('Delivery rider accounts require a configured Firebase project.');
+  }
+  const createAccount = httpsCallable(functions, 'createDeliveryAgentAccount');
+  const result = await createAccount(accountData);
+  return result.data;
+};
+
 export const sendStaffPasswordReset = async (email) => {
   await requireStaffAdministrator();
   const cleanEmail = (email || '').trim().toLowerCase();

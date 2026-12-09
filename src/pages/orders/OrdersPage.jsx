@@ -30,12 +30,19 @@ import { getAllOrders, updateOrderStatus, deleteOrder, clearAllOrdersAndResetSeq
 import { formatCurrency, formatDateTime } from '../../utils/formatters';
 import { useNotification } from '../../context/NotificationContext';
 import { usePermissions } from '../../hooks/usePermissions';
+import { ROLES } from '../../utils/roles';
+import { PackingStaffOrdersPage } from './PackingStaffOrdersPage';
 
 export const OrdersPage = () => {
+  const { userRole } = usePermissions();
+  return userRole === ROLES.PACKING_STAFF ? <PackingStaffOrdersPage /> : <AdminOrdersPage />;
+};
+
+const AdminOrdersPage = () => {
   const [orders, setOrders] = useState([]);
   const [loading, setLoading] = useState(true);
   const [searchTerm, setSearchTerm] = useState('');
-  const [statusFilter, setStatusFilter] = useState('ALL');
+  const [statusFilter, setStatusFilter] = useState('pending');
   const [paymentFilter, setPaymentFilter] = useState('ALL');
   const [priorityFilter, setPriorityFilter] = useState('ALL');
   const [selectedOrderIds, setSelectedOrderIds] = useState([]);
@@ -67,6 +74,12 @@ export const OrdersPage = () => {
   useEffect(() => {
     loadData();
   }, []);
+
+  const customerOrders = orders.filter((ord) => ord.orderSource !== 'manual');
+  const statusCounts = customerOrders.reduce((counts, ord) => {
+    counts[ord.status] = (counts[ord.status] || 0) + 1;
+    return counts;
+  }, {});
 
   const filteredOrders = orders.filter((ord) => {
     if (ord.orderSource === 'manual') return false;
@@ -124,26 +137,29 @@ export const OrdersPage = () => {
       header: 'Order ID',
       sortable: true,
       render: (row) => (
-        <div>
+        <div className='flex flex-col'>
           <span className="font-mono font-bold text-slate-900">{row.orderNumber}</span>
           {row.priority === 'Express' && (
             <span className="block text-[9px] uppercase font-bold text-rose-700 bg-rose-50 px-1.5 py-0.2 rounded border border-rose-200 w-max mt-0.5">
               Express
             </span>
           )}
+          <span className="font-mono text-xs text-slate-500">
+          {formatDateTime(row.createdAt)}
+        </span>
         </div>
       )
     },
-    {
-      key: 'createdAt',
-      header: 'Placed Date',
-      sortable: true,
-      render: (row) => (
-        <span className="font-mono text-xs text-slate-500">
-          {formatDateTime(row.createdAt)}
-        </span>
-      )
-    },
+    // {
+    //   key: 'createdAt',
+    //   header: 'Placed Date',
+    //   sortable: true,
+    //   render: (row) => (
+    //     <span className="font-mono text-xs text-slate-500">
+    //       {formatDateTime(row.createdAt)}
+    //     </span>
+    //   )
+    // },
     {
       key: 'customerName',
       header: 'Customer & Contact',
@@ -345,10 +361,17 @@ export const OrdersPage = () => {
               className={`px-3 py-1 rounded-lg font-medium whitespace-nowrap transition-colors ${
                 statusFilter === tab.id
                   ? 'bg-emerald-800 text-white shadow-sm'
-                  : 'bg-slate-100 text-slate-600 hover:bg-slate-200'
+                  : 'bg-slate-100 text-slate-700 border border-slate-300 hover:bg-slate-200'
               }`}
             >
-              {tab.label}
+              <span>{tab.label}</span>
+              <span className={`ml-1.5 inline-flex min-w-5 justify-center rounded-full px-1.5 py-0.5 text-[10px] font-bold ${
+                statusFilter === tab.id
+                  ? 'bg-white/20 text-white'
+                  : 'bg-green-900 text-white'
+              }`}>
+                {tab.id === 'ALL' ? customerOrders.length : statusCounts[tab.id] || 0}
+              </span>
             </button>
           ))}
         </div>

@@ -24,7 +24,7 @@ import {
 } from 'lucide-react';
 import { usePermissions } from '../../hooks/usePermissions';
 import { PERMISSIONS } from '../../utils/permissions';
-import { ROLE_DEFINITIONS } from '../../utils/roles';
+import { ROLE_DEFINITIONS, ROLES } from '../../utils/roles';
 
 export const NAVIGATION_ITEMS = [
   // Category: Main
@@ -160,6 +160,7 @@ export const Sidebar = ({ isCollapsed, onToggleCollapse, isMobileOpen, onCloseMo
 
   // Filter navigation items by active user role permissions
   const visibleItems = NAVIGATION_ITEMS.filter((item) => {
+    if (userRole === ROLES.PACKING_STAFF) return item.path === '/orders';
     if (item.permissionAny) return item.permissionAny.some((permission) => can(permission));
     if (!item.permission) return true;
     return can(item.permission);

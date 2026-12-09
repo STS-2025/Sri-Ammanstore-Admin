@@ -21,10 +21,11 @@ import {
 import { StatusBadge } from '../common/StatusBadge';
 import { OrderTimeline } from '../common/OrderTimeline';
 import { formatCurrency, formatDateTime } from '../../utils/formatters';
-import { updateOrderStatus } from '../../firebase/orderService';
+import { getOrderCoordinates, updateOrderStatus } from '../../firebase/orderService';
 import { getActivePackingStaffProfiles } from '../../firebase/authService';
 import { useNotification } from '../../context/NotificationContext';
 import { usePermissions } from '../../hooks/usePermissions';
+import { useBusinessSettings } from '../../hooks/useBusinessSettings';
 
 export const OrderDetailModal = ({
   isOpen,
@@ -45,6 +46,7 @@ export const OrderDetailModal = ({
   const [isLoadingPackingStaff, setIsLoadingPackingStaff] = useState(false);
 
   const notify = useNotification();
+  const businessSettings = useBusinessSettings();
   const { currentUser, can, isStoreManager, userRole } = usePermissions();
   const actionUser = currentUser ? { ...currentUser, role: currentUser.role || userRole } : null;
 
@@ -62,13 +64,10 @@ export const OrderDetailModal = ({
   const balanceAmount = Number(order.balanceDue ?? Math.max(0, orderTotal - paidAmount));
   const isMapOpen = mapOrderId === order.id;
   const deliveryAddress = order.deliveryAddress || {};
-  const addressCoordinates = `${deliveryAddress.landmark || ''} ${deliveryAddress.addressLine || ''}`
-    .match(/(-?\d{1,2}(?:\.\d+)?)\s*[,/]\s*(-?\d{1,3}(?:\.\d+)?)/);
-  const latitude = Number(deliveryAddress.lat ?? deliveryAddress.latitude ?? addressCoordinates?.[1]);
-  const longitude = Number(deliveryAddress.lng ?? deliveryAddress.lon ?? deliveryAddress.longitude ?? addressCoordinates?.[2]);
-  const hasCoordinates = Number.isFinite(latitude) && Number.isFinite(longitude)
-    && latitude >= -90 && latitude <= 90 && longitude >= -180 && longitude <= 180
-    && !(latitude === 0 && longitude === 0);
+  const orderCoordinates = getOrderCoordinates(order);
+  const latitude = orderCoordinates?.latitude;
+  const longitude = orderCoordinates?.longitude;
+  const hasCoordinates = Boolean(orderCoordinates);
   const destination = hasCoordinates
     ? `${latitude},${longitude}`
     : [
@@ -76,33 +75,22 @@ export const OrderDetailModal = ({
         deliveryAddress.landmark,
         deliveryAddress.locality,
         deliveryAddress.pincode,
-        'Coimbatore, Tamil Nadu, India'
+        deliveryAddress.city,
+        deliveryAddress.state,
+        deliveryAddress.country
       ].filter(Boolean).join(', ');
   const mapSearch = hasCoordinates
     ? `${latitude}, ${longitude}`
     : destination;
-  let storeAddress = '142, Cross Cut Road, Gandhipuram, Coimbatore - 641012, Tamil Nadu';
-  let storeLatitude = 11.017;
-  let storeLongitude = 76.966;
-  try {
-    const savedSettings = JSON.parse(localStorage.getItem('grocery_admin_business_settings_v5') || '{}');
-    storeAddress = savedSettings.storeAddress || storeAddress;
-    const configuredLatitude = savedSettings.storeLatitude === '' ? NaN : Number(savedSettings.storeLatitude);
-    const configuredLongitude = savedSettings.storeLongitude === '' ? NaN : Number(savedSettings.storeLongitude);
-    if (
-      Number.isFinite(configuredLatitude) && configuredLatitude >= -90 && configuredLatitude <= 90 &&
-      Number.isFinite(configuredLongitude) && configuredLongitude >= -180 && configuredLongitude <= 180 &&
-      !(configuredLatitude === 0 && configuredLongitude === 0)
-    ) {
-      storeLatitude = configuredLatitude;
-      storeLongitude = configuredLongitude;
-    }
-  } catch (error) {
-    // Keep the configured default if saved settings are unavailable or invalid.
-  }
+  const storeAddress = businessSettings.storeAddress || '';
+  const storeLatitude = Number(businessSettings.storeLatitude);
+  const storeLongitude = Number(businessSettings.storeLongitude);
+  const hasStoreCoordinates = Number.isFinite(storeLatitude) && storeLatitude >= -90 && storeLatitude <= 90 &&
+    Number.isFinite(storeLongitude) && storeLongitude >= -180 && storeLongitude <= 180 &&
+    !(storeLatitude === 0 && storeLongitude === 0);
   const northSouthKm = (latitude - storeLatitude) * 111.32;
   const eastWestKm = (longitude - storeLongitude) * 111.32 * Math.cos(((latitude + storeLatitude) / 2) * Math.PI / 180);
-  const deliveryDirection = hasCoordinates
+  const deliveryDirection = hasCoordinates && hasStoreCoordinates
     ? Math.abs(northSouthKm) >= Math.abs(eastWestKm)
       ? northSouthKm >= 0 ? 'North' : 'South'
       : eastWestKm >= 0 ? 'East' : 'West'
@@ -276,7 +264,7 @@ export const OrderDetailModal = ({
                     Direction from store
                   </span>
                   <span className="font-bold text-indigo-800">
-                    {deliveryDirection ? `${deliveryDirection} Zone` : 'Coordinates unavailable'}
+                    {deliveryDirection ? `${deliveryDirection} Zone` : hasCoordinates ? 'Store coordinates unavailable' : 'Coordinates unavailable'}
                   </span>
                 </div>
               )}

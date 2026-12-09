@@ -1,14 +1,159 @@
-import React, { useState, useMemo } from 'react';
+import React, { useEffect, useState, useMemo } from 'react';
 import { X, Package, Truck, ArrowUpDown, ChevronUp, ChevronDown, CheckCircle, AlertTriangle, MapPin, Scale, Clock } from 'lucide-react';
-import { validateBatchCapacity } from '../../firebase/deliveryService';
+import { useBusinessSettings } from '../../hooks/useBusinessSettings';
+import { getAllProducts } from '../../firebase/productService';
+
+const parseWeightKg = (value, unit = '') => {
+  if (value === null || value === undefined || value === '') return null;
+  const amount = Number(value);
+  if (!Number.isFinite(amount) || amount <= 0) return null;
+
+  const normalizedUnit = String(unit).trim().toLowerCase().replace(/\s+/g, '');
+  if (['kg', 'kgs', 'kilogram', 'kilograms'].includes(normalizedUnit)) return amount;
+  if (['g', 'gm', 'gms', 'gram', 'grams'].includes(normalizedUnit)) return amount / 1000;
+  if (['mg', 'milligram', 'milligrams'].includes(normalizedUnit)) return amount / 1000000;
+  // For products catalogued by liquid volume, use the standard 1 ml ~= 1 g estimate.
+  if (['ml', 'milliliter', 'milliliters', 'millilitre', 'millilitres'].includes(normalizedUnit)) return amount / 1000;
+  if (['l', 'lt', 'liter', 'liters', 'litre', 'litres'].includes(normalizedUnit)) return amount;
+  return null;
+};
+
+const parseWeightFromName = (value) => {
+  const match = String(value || '').match(/(\d+(?:\.\d+)?)\s*(kg|kgs|kilograms?|g|gm|gms|grams?|mg|milligrams?|ml|millilit(?:er|re)s?|l|lt|lit(?:er|re)s?)/i);
+  return match ? parseWeightKg(match[1], match[2]) : null;
+};
+
+const getOrderPhone = (order) => {
+  const address = order.deliveryAddress || order.shippingAddress || order.address || {};
+  const directPhone = order.customerPhone || order.phone || order.customerMobile || order.phoneNumber || order.mobileNumber ||
+    order.customer?.phone || order.customer?.mobile || order.customer?.phoneNumber || order.customer?.mobileNumber ||
+    order.userProfile?.phone || order.userProfile?.mobile || order.userProfile?.mobileNumber ||
+    address.phone || address.mobile || address.phoneNumber || address.mobileNumber;
+  return String(directPhone || '').trim();
+};
+
+const getOrderAmount = (order) => {
+  const amount = [order.balanceDue, order.amountPayable, order.payableAmount, order.grandTotal, order.totalAmount, order.total, order.orderTotal, order.billAmount]
+    .map(Number)
+    .find((value) => Number.isFinite(value) && value > 0);
+  return amount ?? 0;
+};
+
+const getOrderWeight = (order, products) => {
+  const recordedTotal = Number(order.totalWeightKg ?? order.weightKg);
+  const productById = new Map(products.map((product) => [String(product.id), product]));
+  const items = order.items?.length ? order.items : order.cartItems || [];
+  if (!items.length) {
+    return Number.isFinite(recordedTotal) && recordedTotal > 0
+      ? { weightKg: recordedTotal, complete: true }
+      : { weightKg: 0, complete: false };
+  }
+
+  let weightKg = 0;
+  let missingWeightCount = 0;
+  const weightBreakdown = [];
+
+  items.forEach((item) => {
+    const quantity = Number(item.quantity ?? item.qty ?? 1);
+    const productId = item.productId || item.productID || item.productDocId || item.product?.id || item.productDetails?.id;
+    const productName = item.productName || item.productTitle || item.name || item.product?.name || item.productDetails?.name;
+    const product = (productId && productById.get(String(productId))) ||
+      products.find((candidate) => candidate.name?.trim().toLowerCase() === String(productName || '').trim().toLowerCase());
+    const variants = product?.variants || [];
+    const variantId = item.variantId || item.variantID || item.productVariantId || item.variant?.id || item.variantDetails?.id;
+    const sku = item.sku || item.variantSku || item.variant?.sku || item.variantDetails?.sku;
+    const barcode = item.barcode || item.variantBarcode || item.variant?.barcode || item.variantDetails?.barcode;
+    const variantName = item.variantName || item.packSize || item.weightName || item.variant?.name || item.variantDetails?.name || '';
+    const variant = variants.find((candidate) =>
+      (variantId && String(candidate.id) === String(variantId)) ||
+      (sku && candidate.sku === sku) ||
+      (barcode && candidate.barcode === barcode) ||
+      (variantName && candidate.name?.trim().toLowerCase() === String(variantName).trim().toLowerCase())
+    );
+
+    const unitWeightKg =
+      parseWeightKg(item.weightKg, item.weightUnit || 'kg') ??
+      parseWeightKg(item.weight, item.weightUnit || item.unit) ??
+      parseWeightKg(item.unitSize, item.unit || item.weightUnit) ??
+      parseWeightKg(variant?.weight, variant?.weightUnit || variant?.unit) ??
+      parseWeightKg(item.variant?.weight ?? item.variantDetails?.weight, item.variant?.weightUnit || item.variant?.unit || item.variantDetails?.weightUnit || item.variantDetails?.unit) ??
+      parseWeightFromName(variantName) ??
+      parseWeightFromName(variant?.name) ??
+      parseWeightFromName(item.productName || item.productTitle || item.name || product?.name) ??
+      parseWeightFromName(item.variant?.name || item.variantDetails?.name || item.weightName || item.weight);
+    const lineWeightKg = Number(item.totalWeightKg) > 0
+      ? Number(item.totalWeightKg)
+      : unitWeightKg === null ? null : unitWeightKg * quantity;
+
+    if (!Number.isFinite(lineWeightKg) || lineWeightKg <= 0) {
+      missingWeightCount += 1;
+      return;
+    }
+
+    weightKg += lineWeightKg;
+    weightBreakdown.push({
+      productName: productName || product?.name || 'Product',
+      variantName: variantName || variant?.name || '',
+      quantity,
+      weightKg: Number(lineWeightKg.toFixed(3))
+    });
+  });
+
+  if (missingWeightCount > 0 && Number.isFinite(recordedTotal) && recordedTotal > 0) {
+    return { weightKg: recordedTotal, complete: true, weightBreakdown };
+  }
+
+  return {
+    weightKg: Number(weightKg.toFixed(3)),
+    complete: missingWeightCount === 0,
+    missingWeightCount,
+    weightBreakdown
+  };
+};
 
 export const DeliveryBatchModal = ({ isOpen, onClose, onSave, availableOrders = [], agents = [], batches = [] }) => {
+  const businessSettings = useBusinessSettings();
+  const [products, setProducts] = useState([]);
+  const [loadingProductWeights, setLoadingProductWeights] = useState(false);
+  const [productWeightLoadError, setProductWeightLoadError] = useState('');
   const [selectedOrderIds, setSelectedOrderIds] = useState([]);
   const [assignedAgentId, setAssignedAgentId] = useState('');
-  const [clusterLocality, setClusterLocality] = useState('RS Puram & Central Coimbatore');
+  const [clusterLocality, setClusterLocality] = useState('');
   const [maxOrdersCapacity, setMaxOrdersCapacity] = useState(20);
   const [maxWeightCapacityKg, setMaxWeightCapacityKg] = useState(50);
   const [orderedStops, setOrderedStops] = useState([]);
+
+  useEffect(() => {
+    if (!isOpen) {
+      setSelectedOrderIds([]);
+      setAssignedAgentId('');
+      setClusterLocality('');
+      setOrderedStops([]);
+      return undefined;
+    }
+    let active = true;
+    setLoadingProductWeights(true);
+    setProductWeightLoadError('');
+    getAllProducts()
+      .then((loadedProducts) => {
+        if (active) setProducts(loadedProducts || []);
+      })
+      .catch((error) => {
+        if (active) setProductWeightLoadError(error.message || 'Product weights could not be loaded.');
+      })
+      .finally(() => {
+        if (active) setLoadingProductWeights(false);
+      });
+    return () => { active = false; };
+  }, [isOpen]);
+
+  useEffect(() => {
+    if (!isOpen) return;
+    const configuredMaxOrders = Number(businessSettings.defaultTwoWheelerMaxOrders);
+    const configuredMaxWeight = Number(businessSettings.defaultTwoWheelerMaxWeightKg);
+    if (Number.isFinite(configuredMaxOrders) && configuredMaxOrders > 0) setMaxOrdersCapacity(configuredMaxOrders);
+    if (Number.isFinite(configuredMaxWeight) && configuredMaxWeight > 0) setMaxWeightCapacityKg(configuredMaxWeight);
+  }, [isOpen, businessSettings.defaultTwoWheelerMaxOrders, businessSettings.defaultTwoWheelerMaxWeightKg]);
 
   // Collect all order IDs that have already been assigned to any active/existing batch
   const alreadyAssignedOrderIds = useMemo(() => {
@@ -42,6 +187,21 @@ export const DeliveryBatchModal = ({ isOpen, onClose, onSave, availableOrders = 
   const selectedOrders = useMemo(() => {
     return dispatchableOrders.filter(o => selectedOrderIds.includes(o.id));
   }, [dispatchableOrders, selectedOrderIds]);
+  const orderWeights = useMemo(() => new Map(
+    dispatchableOrders.map((order) => [order.id, getOrderWeight(order, products)])
+  ), [dispatchableOrders, products]);
+  const assignedAgent = agents.find((agent) => agent.id === assignedAgentId);
+
+  useEffect(() => {
+    if (!isOpen) return;
+    const capacitySetting = assignedAgent?.vehicleType === 'cargo_auto'
+      ? businessSettings.defaultCargoAutoMaxWeightKg
+      : businessSettings.defaultTwoWheelerMaxWeightKg;
+    const configuredMaxWeight = Number(capacitySetting);
+    if (Number.isFinite(configuredMaxWeight) && configuredMaxWeight > 0) {
+      setMaxWeightCapacityKg(configuredMaxWeight);
+    }
+  }, [isOpen, assignedAgent?.vehicleType, businessSettings.defaultCargoAutoMaxWeightKg, businessSettings.defaultTwoWheelerMaxWeightKg]);
 
   // Sync orderedStops with selectedOrders when selections change
   const handleToggleOrder = (order) => {
@@ -51,15 +211,20 @@ export const DeliveryBatchModal = ({ isOpen, onClose, onSave, availableOrders = 
       setOrderedStops(prev => prev.filter(s => s.orderId !== order.id));
     } else {
       nextIds = [...selectedOrderIds, order.id];
+      const orderWeight = orderWeights.get(order.id) || getOrderWeight(order, products);
+      const customerPhone = getOrderPhone(order);
       const newStop = {
         orderId: order.id,
         customerName: order.customerName,
-        phone: order.customerPhone || order.shippingAddress?.phone || '+91 98401 22334',
-        address: order.shippingAddress?.street || order.shippingAddress || 'Tatabad, Coimbatore',
-        locality: order.shippingAddress?.area || 'Tatabad',
-        paymentMethod: order.paymentMethod || 'COD',
-        codAmount: order.paymentMethod === 'COD' ? Number(order.totalAmount || 0) : 0,
-        weightKg: order.totalWeightKg || 3.5,
+        phone: customerPhone,
+        phoneComplete: Boolean(customerPhone),
+        address: order.deliveryAddress?.addressLine || order.deliveryAddress?.street || '',
+        locality: order.deliveryAddress?.locality || order.deliveryAddress?.city || order.deliveryAddress?.district || '',
+        paymentMethod: String(order.paymentMethod || order.paymentMode || order.paymentType || 'COD').toUpperCase(),
+        codAmount: String(order.paymentMethod || order.paymentMode || order.paymentType || 'COD').toUpperCase() === 'COD' ? getOrderAmount(order) : 0,
+        weightKg: orderWeight.weightKg,
+        weightComplete: orderWeight.complete,
+        weightBreakdown: orderWeight.weightBreakdown || [],
         status: 'pending'
       };
       setOrderedStops(prev => [...prev, newStop]);
@@ -81,7 +246,9 @@ export const DeliveryBatchModal = ({ isOpen, onClose, onSave, availableOrders = 
   // Calculate batch metrics & capacity checks
   const capacityCheck = useMemo(() => {
     const totalOrders = orderedStops.length;
-    const totalWeight = orderedStops.reduce((sum, s) => sum + (s.weightKg || 3.5), 0);
+    const totalWeight = orderedStops.reduce((sum, s) => sum + Number(s.weightKg || 0), 0);
+    const weightComplete = orderedStops.every((stop) => stop.weightComplete);
+    const phoneComplete = orderedStops.every((stop) => stop.phoneComplete);
     const totalCod = orderedStops.reduce((sum, s) => sum + (s.codAmount || 0), 0);
     // Estimated route: ~2.5km per stop + 12 mins per stop
     const estimatedDistanceKm = Number((totalOrders * 2.2 + 2.5).toFixed(1));
@@ -94,10 +261,17 @@ export const DeliveryBatchModal = ({ isOpen, onClose, onSave, availableOrders = 
     if (totalWeight > maxWeightCapacityKg) {
       errors.push(`Total weight (${totalWeight.toFixed(1)} kg) exceeds capacity limit of ${maxWeightCapacityKg} kg.`);
     }
+    if (!weightComplete) {
+      errors.push('Some selected products do not have a usable weight in their order or product variant data. Add a weight and unit to each product variant before dispatching.');
+    }
+    if (!phoneComplete) {
+      errors.push('A customer phone number is missing for one or more selected orders. Add the customer number before dispatching.');
+    }
 
     return {
       totalOrders,
-      totalWeight: Number(totalWeight.toFixed(1)),
+      totalWeight: Number(totalWeight.toFixed(3)),
+      weightComplete,
       totalCod: Number(totalCod.toFixed(2)),
       estimatedDistanceKm,
       estimatedMinutes,
@@ -105,8 +279,6 @@ export const DeliveryBatchModal = ({ isOpen, onClose, onSave, availableOrders = 
       isValid: errors.length === 0 && totalOrders > 0
     };
   }, [orderedStops, maxOrdersCapacity, maxWeightCapacityKg]);
-
-  const assignedAgent = agents.find(a => a.id === assignedAgentId);
 
   const handleSubmit = (e) => {
     e.preventDefault();
@@ -119,7 +291,7 @@ export const DeliveryBatchModal = ({ isOpen, onClose, onSave, availableOrders = 
     const batchPayload = {
       agentId: assignedAgentId,
       agentName: assignedAgent ? assignedAgent.name : 'Unassigned Rider',
-      agentEmail: assignedAgent ? (assignedAgent.email || '') : '',
+      agentEmail: assignedAgent ? (assignedAgent.email || assignedAgent.emailAddress || assignedAgent.userEmail || '') : '',
       status: 'assigned',
       orderIds: orderedStops.map(s => s.orderId),
       totalOrders: capacityCheck.totalOrders,
@@ -172,7 +344,7 @@ export const DeliveryBatchModal = ({ isOpen, onClose, onSave, availableOrders = 
                 type="text"
                 value={clusterLocality}
                 onChange={(e) => setClusterLocality(e.target.value)}
-                placeholder="e.g. RS Puram, Tatabad & Gandhipuram"
+                placeholder={businessSettings.deliveryZones || 'Enter the delivery zone'}
                 className="w-full px-3 py-1.5 text-xs rounded-lg border border-slate-300 focus:ring-1 focus:ring-emerald-500 outline-none"
               />
             </div>
@@ -238,9 +410,10 @@ export const DeliveryBatchModal = ({ isOpen, onClose, onSave, availableOrders = 
             </div>
 
             <div className={`rounded-xl p-3 border ${capacityCheck.totalWeight > maxWeightCapacityKg ? 'bg-rose-50 border-rose-200' : 'bg-blue-50 border-blue-200'}`}>
-              <span className="text-[11px] font-semibold uppercase tracking-wide text-slate-700">Total Weight</span>
+              <span className="text-[11px] font-semibold uppercase tracking-wide text-slate-700">Estimated Total Weight</span>
               <p className={`text-xl font-bold mt-0.5 ${capacityCheck.totalWeight > maxWeightCapacityKg ? 'text-rose-700' : 'text-blue-950'}`}>
-                {capacityCheck.totalWeight} <span className="text-xs font-normal">kg</span>
+                {capacityCheck.weightComplete ? capacityCheck.totalWeight.toFixed(2) : 'Incomplete'}
+                {capacityCheck.weightComplete && <span className="text-xs font-normal"> kg</span>}
               </p>
             </div>
 
@@ -265,7 +438,7 @@ export const DeliveryBatchModal = ({ isOpen, onClose, onSave, availableOrders = 
             <div className="bg-rose-50 border border-rose-300 rounded-xl p-3.5 flex items-start gap-3">
               <AlertTriangle className="w-5 h-5 text-rose-600 shrink-0 mt-0.5" />
               <div>
-                <p className="text-xs font-bold text-rose-900">Capacity Violation Detected:</p>
+                <p className="text-xs font-bold text-rose-900">Batch requirements need attention:</p>
                 <ul className="text-xs text-rose-700 list-disc list-inside mt-0.5">
                   {capacityCheck.errors.map((err, i) => (
                     <li key={i}>{err}</li>
@@ -286,17 +459,24 @@ export const DeliveryBatchModal = ({ isOpen, onClose, onSave, availableOrders = 
                 <span className="text-xs text-slate-500">Click to select (5–20 recommended)</span>
               </div>
 
+              {loadingProductWeights && <p className="py-2 text-center text-[11px] text-slate-500">Loading product weights from the catalog...</p>}
+              {productWeightLoadError && (
+                <p className="mt-2 rounded-lg border border-rose-200 bg-rose-50 px-3 py-2 text-[11px] text-rose-700">
+                  Could not load product weights: {productWeightLoadError}
+                </p>
+              )}
               <div className="overflow-y-auto space-y-2 pt-3 flex-1 pr-1">
                 {dispatchableOrders.length === 0 ? (
                   <p className="text-xs text-slate-400 text-center py-10">No packed orders currently awaiting dispatch.</p>
                 ) : (
                   dispatchableOrders.map(order => {
                     const isSelected = selectedOrderIds.includes(order.id);
+                    const orderWeight = orderWeights.get(order.id);
                     return (
                       <div
                         key={order.id}
-                        onClick={() => handleToggleOrder(order)}
-                        className={`p-3 rounded-lg border cursor-pointer transition-all flex items-center justify-between ${
+                        onClick={() => !loadingProductWeights && !productWeightLoadError && handleToggleOrder(order)}
+                        className={`p-3 rounded-lg border transition-all flex items-center justify-between ${loadingProductWeights || productWeightLoadError ? 'cursor-not-allowed opacity-60' : 'cursor-pointer'} ${
                           isSelected
                             ? 'border-emerald-500 bg-emerald-50/70 shadow-xs'
                             : 'border-slate-200 hover:border-slate-300 hover:bg-slate-50'
@@ -311,19 +491,26 @@ export const DeliveryBatchModal = ({ isOpen, onClose, onSave, availableOrders = 
                           />
                           <div>
                             <div className="flex items-center gap-2">
-                              <span className="text-xs font-bold text-slate-900">{order.id}</span>
+                              <span className="text-xs font-bold text-slate-900">{order.orderNumber || order.id}</span>
                               <span className={`text-[10px] px-1.5 py-0.5 rounded font-medium ${order.paymentMethod === 'COD' ? 'bg-amber-100 text-amber-800' : 'bg-emerald-100 text-emerald-800'}`}>
                                 {order.paymentMethod} (₹{order.totalAmount})
                               </span>
                             </div>
                             <p className="text-xs text-slate-600 font-medium">{order.customerName}</p>
+                            <p className={`text-[11px] ${getOrderPhone(order) ? 'text-slate-500' : 'text-rose-600'}`}>
+                              {getOrderPhone(order) || 'Customer phone missing'}
+                            </p>
                             <p className="text-[11px] text-slate-400 truncate max-w-[220px]">
-                              {order.shippingAddress?.area || order.shippingAddress || 'Tatabad'}
+                              {order.deliveryAddress?.locality || order.deliveryAddress?.city || order.deliveryAddress?.district || order.deliveryAddress?.addressLine || 'Address not provided'}
                             </p>
                           </div>
                         </div>
                         <span className="text-xs font-semibold text-slate-600 bg-slate-100 px-2 py-1 rounded">
-                          ~{order.totalWeightKg || 3.5} kg
+                          {loadingProductWeights
+                            ? 'Loading...'
+                            : orderWeight?.complete
+                              ? `~${orderWeight.weightKg.toFixed(2)} kg`
+                              : `Weight missing${orderWeight?.missingWeightCount ? ` (${orderWeight.missingWeightCount} items)` : ''}`}
                         </span>
                       </div>
                     );
@@ -348,7 +535,7 @@ export const DeliveryBatchModal = ({ isOpen, onClose, onSave, availableOrders = 
                     <span className="w-5 h-5 rounded-full bg-emerald-500 text-slate-900 font-bold flex items-center justify-center text-[10px]">
                       H
                     </span>
-                    <span className="font-semibold">Sri Amman Store Hub (Gandhipuram)</span>
+                    <span className="font-semibold">{businessSettings.storeName || 'Store'} Hub{businessSettings.storeAddress ? ` — ${businessSettings.storeAddress}` : ''}</span>
                   </div>
                   <span className="text-slate-400 text-[10px]">Dispatch Origin</span>
                 </div>
@@ -374,7 +561,13 @@ export const DeliveryBatchModal = ({ isOpen, onClose, onSave, availableOrders = 
                             <span className="text-[10px] text-slate-500">({stop.paymentMethod})</span>
                           </div>
                           <p className="text-xs font-medium text-slate-700">{stop.customerName}</p>
+                          <p className={`text-[11px] ${stop.phoneComplete ? 'text-slate-600' : 'text-rose-600'}`}>
+                            {stop.phone || 'Customer phone missing'}
+                          </p>
                           <p className="text-[11px] text-slate-400 truncate max-w-[190px]">{stop.locality}</p>
+                          <p className={`text-[10px] font-bold ${stop.weightComplete ? 'text-emerald-700' : 'text-rose-600'}`}>
+                            {stop.weightComplete ? `~${stop.weightKg.toFixed(2)} kg` : 'Product weight missing'}
+                          </p>
                         </div>
                       </div>
 

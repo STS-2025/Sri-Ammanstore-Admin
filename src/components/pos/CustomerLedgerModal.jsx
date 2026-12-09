@@ -149,7 +149,7 @@ export const CustomerLedgerModal = ({ isOpen, onClose, customer, onBalanceUpdate
         notify.error('UPI ID Required', 'Add your UPI ID in Settings before receiving a UPI payment.');
         return;
       }
-      const paymentUrl = `upi://pay?pa=${encodeURIComponent(savedUpiId)}&pn=${encodeURIComponent('Sri Amman Store')}&am=${amt.toFixed(2)}&cu=INR`;
+      const paymentUrl = `upi://pay?pa=${encodeURIComponent(savedUpiId)}&pn=${encodeURIComponent(settings.storeName || 'Store')}&am=${amt.toFixed(2)}&cu=INR`;
       const qrDataUrl = await QRCode.toDataURL(paymentUrl, {
         width: 240,
         margin: 2,

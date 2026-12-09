@@ -1,7 +1,9 @@
 import React from 'react';
 import { Store, Navigation, MapPin, Clock, ArrowRight, User, CheckCircle2, AlertCircle, ChevronUp, ChevronDown } from 'lucide-react';
+import { useBusinessSettings } from '../../hooks/useBusinessSettings';
 
 export const DeliveryMapRouteVisualizer = ({ batch, onReorderStops }) => {
+  const businessSettings = useBusinessSettings();
   if (!batch || !batch.stops || batch.stops.length === 0) {
     return (
       <div className="bg-white border border-slate-200 rounded-2xl p-8 text-center">
@@ -42,11 +44,11 @@ export const DeliveryMapRouteVisualizer = ({ batch, onReorderStops }) => {
         <div className="flex items-center gap-4 text-xs">
           <div className="flex items-center gap-1.5 text-slate-300">
             <Navigation className="w-4 h-4 text-cyan-400" />
-            <span>Est. ~{batch.estimatedDistanceKm || 8.5} km</span>
+            <span>{batch.estimatedDistanceKm != null ? `Est. ~${batch.estimatedDistanceKm} km` : 'Distance not recorded'}</span>
           </div>
           <div className="flex items-center gap-1.5 text-slate-300">
             <Clock className="w-4 h-4 text-amber-400" />
-            <span>ETA ~{batch.estimatedMinutes || 45} mins</span>
+            <span>{batch.estimatedMinutes != null ? `ETA ~${batch.estimatedMinutes} mins` : 'ETA not recorded'}</span>
           </div>
         </div>
       </div>
@@ -83,8 +85,8 @@ export const DeliveryMapRouteVisualizer = ({ batch, onReorderStops }) => {
                   Origin Hub
                 </span>
               </div>
-              <p className="text-sm font-semibold text-slate-800 mt-1">Sri Amman Store — Gandhipuram Main Central Hub</p>
-              <p className="text-xs text-slate-500">142, Cross Cut Road, Gandhipuram, Coimbatore - 641012</p>
+              <p className="text-sm font-semibold text-slate-800 mt-1">{businessSettings.storeName || 'Store Dispatch Origin'}</p>
+              <p className="text-xs text-slate-500">{businessSettings.storeAddress || 'Store address is not configured in Business Settings.'}</p>
             </div>
           </div>
 

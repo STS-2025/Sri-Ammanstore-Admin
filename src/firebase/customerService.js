@@ -532,6 +532,7 @@ export const createNewCustomer = async (customerData, user) => {
 
   const generatedId = customerId;
   const docId = `cust-${Date.now().toString(36)}`;
+  const customerSettings = await getCustomerSettingsAsync();
 
   const newCust = {
     id: docId,
@@ -547,17 +548,17 @@ export const createNewCustomer = async (customerData, user) => {
       addressLine1: customerData.addressLine1 || '',
       addressLine2: customerData.addressLine2 || '',
       area: customerData.area || '',
-      city: customerData.city || 'Coimbatore',
-      district: customerData.district || 'Coimbatore',
-      state: customerData.state || 'Tamil Nadu',
-      pincode: customerData.pincode || '641012',
+      city: customerData.city || '',
+      district: customerData.district || '',
+      state: customerData.state || '',
+      pincode: customerData.pincode || '',
       landmark: customerData.landmark || ''
     },
     status: 'Active',
     creditEnabled: customerData.creditEnabled ?? true,
     creditLimit: customerData.creditEnabled === false
       ? 0
-      : Number(customerData.creditLimit ?? 5000),
+      : Number(customerData.creditLimit ?? customerSettings.defaultCreditLimit ?? 0),
     currentBalance: 0,
     advanceBalance: 0,
     smartCoins: 0,

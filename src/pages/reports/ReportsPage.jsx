@@ -42,6 +42,18 @@ export const ReportsPage = () => {
 
   const metrics = reportData?.metrics || {};
   const raw = reportData?.raw || {};
+  const ordersByArea = useMemo(() => {
+    const counts = (raw.orders || []).reduce((result, order) => {
+      const area = order.deliveryAddress?.locality || order.deliveryAddress?.city || order.deliveryAddress?.district;
+      if (area) result[area] = (result[area] || 0) + 1;
+      return result;
+    }, {});
+    const total = Object.values(counts).reduce((sum, count) => sum + count, 0);
+    return Object.entries(counts)
+      .sort(([, countA], [, countB]) => countB - countA)
+      .slice(0, 3)
+      .map(([area, count]) => ({ area, count, percent: total ? Math.round(count / total * 100) : 0 }));
+  }, [raw.orders]);
 
   // Export current active tab
   const handleExportCsv = () => {
@@ -75,8 +87,8 @@ export const ReportsPage = () => {
       const rows = (raw.products || []).map(p => ({
         name: p.name,
         category: p.categoryName || 'Grocery',
-        stock: p.totalStock || 50,
-        price: p.variants?.[0]?.retailPrice || 100
+        stock: Number(p.totalStock ?? (p.variants || []).reduce((sum, variant) => sum + Number(variant.stock || 0), 0)),
+        price: Number(p.variants?.[0]?.retailPrice ?? p.variants?.[0]?.sellingPrice ?? p.price ?? 0)
       }));
       exportDataToCsv('sri_amman_inventory_valuation_report', headers, rows);
     } else if (activeTab === 'customers') {
@@ -308,26 +320,24 @@ export const ReportsPage = () => {
             </div>
             <div className="p-4 bg-white border rounded-xl border-slate-200">
               <span className="text-xs font-semibold text-slate-500">Avg Delivery Time</span>
-              <p className="mt-1 text-2xl font-bold text-cyan-600">{metrics.deliveredCount > 0 ? '35 mins' : '—'}</p>
+              <p className="mt-1 text-2xl font-bold text-cyan-600">{metrics.averageDeliveryMinutes != null ? `${metrics.averageDeliveryMinutes} mins` : '—'}</p>
             </div>
           </div>
 
           <div className="p-5 bg-white border shadow-xs border-slate-200 rounded-2xl">
             <h3 className="mb-4 text-base font-bold text-slate-900">Orders by Delivery Hub Area</h3>
-            <div className="grid grid-cols-1 gap-4 text-xs sm:grid-cols-3">
-              <div className="p-3 border bg-slate-50 rounded-xl border-slate-200">
-                <p className="font-bold text-slate-800">Gandhipuram & Tatabad</p>
-                <p className="mt-1 text-lg font-bold text-emerald-700">38 Orders (45%)</p>
+            {ordersByArea.length ? (
+              <div className="grid grid-cols-1 gap-4 text-xs sm:grid-cols-3">
+                {ordersByArea.map(({ area, count, percent }) => (
+                  <div key={area} className="p-3 border bg-slate-50 rounded-xl border-slate-200">
+                    <p className="font-bold text-slate-800">{area}</p>
+                    <p className="mt-1 text-lg font-bold text-emerald-700">{count} Orders ({percent}%)</p>
+                  </div>
+                ))}
               </div>
-              <div className="p-3 border bg-slate-50 rounded-xl border-slate-200">
-                <p className="font-bold text-slate-800">RS Puram & Town Hall</p>
-                <p className="mt-1 text-lg font-bold text-emerald-700">26 Orders (31%)</p>
-              </div>
-              <div className="p-3 border bg-slate-50 rounded-xl border-slate-200">
-                <p className="font-bold text-slate-800">Peelamedu & Hopes</p>
-                <p className="mt-1 text-lg font-bold text-emerald-700">20 Orders (24%)</p>
-              </div>
-            </div>
+            ) : (
+              <p className="py-6 text-center text-xs text-slate-500">No order addresses are available for this report.</p>
+            )}
           </div>
         </div>
       )}
@@ -389,8 +399,8 @@ export const ReportsPage = () => {
                 </thead>
                 <tbody className="divide-y divide-slate-100">
                   {(raw.products || []).map(p => {
-                    const stock = p.totalStock || 45;
-                    const price = p.variants?.[0]?.retailPrice || 120;
+                    const stock = Number(p.totalStock ?? (p.variants || []).reduce((sum, variant) => sum + Number(variant.stock || 0), 0));
+                    const price = Number(p.variants?.[0]?.retailPrice ?? p.variants?.[0]?.sellingPrice ?? p.price ?? 0);
                     return (
                       <tr key={p.id} className="hover:bg-slate-50">
                         <td className="px-3 py-3 font-bold text-slate-900">{p.name}</td>
@@ -482,7 +492,7 @@ export const ReportsPage = () => {
                     <td className="px-3 py-3 font-medium text-slate-500">{ag.vehicle}</td>
                     <td className="px-3 py-3 font-bold text-emerald-700">{ag.completedToday}</td>
                     <td className="px-3 py-3 font-bold text-rose-600">{ag.failedToday}</td>
-                    <td className="px-3 py-3 font-bold text-slate-800">{ag.successRate}%</td>
+                    <td className="px-3 py-3 font-bold text-slate-800">{ag.successRate != null ? `${ag.successRate}%` : '—'}</td>
                     <td className="px-3 py-3 font-semibold text-slate-900">{formatCurrency(ag.codCollected)}</td>
                     <td className="px-3 py-3 font-semibold text-emerald-700">{formatCurrency(ag.codDeposited)}</td>
                     <td className="px-3 py-3">

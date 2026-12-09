@@ -38,9 +38,9 @@ export const LoginPage = () => {
       if (activeUserRole === ROLES.DELIVERY_AGENT) {
         await ensureDeliveryAgentRegistered({
           uid: user.uid || `ag-${Date.now()}`,
-          displayName: user.displayName || user.name || 'Delivery Rider',
+          displayName: user.displayName || user.name || user.email?.split('@')[0] || 'Delivery Rider',
           email: user.email,
-          phone: user.phone || '+91 98401 22334',
+          phone: user.phone || '',
           role: activeUserRole
         });
       }

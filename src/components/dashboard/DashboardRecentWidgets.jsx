@@ -96,7 +96,7 @@ export const DashboardRecentWidgets = ({
                       </span>
                     </div>
                     <p className="text-xs font-medium text-slate-700 truncate mt-0.5">
-                      {ord.customerName} <span className="text-slate-400 font-normal">({ord.deliveryAddress?.locality || 'Coimbatore'})</span>
+                      {ord.customerName} <span className="text-slate-400 font-normal">({ord.deliveryAddress?.locality || ord.deliveryAddress?.city || 'Address not provided'})</span>
                     </p>
                   </div>
 

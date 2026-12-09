@@ -1,6 +1,7 @@
-const { initializeApp } = require('firebase-admin/app');
+﻿const { initializeApp } = require('firebase-admin/app');
 const { getAuth } = require('firebase-admin/auth');
 const { getFirestore } = require('firebase-admin/firestore');
+const crypto = require('node:crypto');
 const { onDocumentWritten } = require('firebase-functions/v2/firestore');
 const { onCall, HttpsError } = require('firebase-functions/v2/https');
 const { setGlobalOptions } = require('firebase-functions/v2');
@@ -122,6 +123,363 @@ exports.resolveMyStaffProfile = onCall(async (request) => {
   });
 });
 
+exports.createDeliveryAgentAccount = onCall(async (request) => {
+  if (!request.auth) {
+    throw new HttpsError('unauthenticated', 'Sign in before creating a delivery rider account.');
+  }
+
+  const actorSnapshot = await db.collection('users').doc(request.auth.uid).get();
+  const actor = actorSnapshot.exists ? actorSnapshot.data() : null;
+  if (!actor || actor.status !== 'active' || !['super_admin', 'delivery_manager'].includes(actor.role)) {
+    throw new HttpsError('permission-denied', 'Only an active delivery manager or Super Admin can create rider accounts.');
+  }
+
+  const { email, password, displayName, phone, vehicle, vehicleNumber, licenseNumber, address, activeLocation } = request.data || {};
+  const cleanEmail = String(email || '').trim().toLowerCase();
+  const cleanName = String(displayName || '').trim();
+  const cleanPhone = String(phone || '').trim();
+  if (!cleanEmail || !cleanName || !cleanPhone || typeof password !== 'string' || password.length < 6) {
+    throw new HttpsError('invalid-argument', 'Name, email, phone, and a password of at least 6 characters are required.');
+  }
+
+  let authUser;
+  try {
+    authUser = await getAuth().createUser({
+      email: cleanEmail,
+      password,
+      displayName: cleanName
+    });
+
+    const timestamp = new Date();
+    const vehicleType = String(vehicle || '').toLowerCase().includes('cargo auto') ? 'cargo_auto' : 'two_wheeler';
+    const profile = {
+      uid: authUser.uid,
+      email: cleanEmail,
+      displayName: cleanName,
+      phone: cleanPhone,
+      role: 'delivery_agent',
+      status: 'active',
+      delegatedPermissions: [],
+      createdAt: timestamp,
+      updatedAt: timestamp
+    };
+    const agent = {
+      id: authUser.uid,
+      uid: authUser.uid,
+      name: cleanName,
+      displayName: cleanName,
+      email: cleanEmail,
+      phone: cleanPhone,
+      mobile: cleanPhone,
+      vehicle: String(vehicle || ''),
+      vehicleType,
+      vehicleNumber: String(vehicleNumber || '').trim(),
+      licenseNumber: String(licenseNumber || '').trim(),
+      address: String(address || '').trim(),
+      activeLocation: String(activeLocation || '').trim(),
+      status: 'available',
+      assignedOrdersCount: 0,
+      completedToday: 0,
+      failedToday: 0,
+      codCollectedToday: 0,
+      codDepositedToday: 0,
+      currentBatchId: null,
+      createdAt: timestamp
+    };
+
+    const batch = db.batch();
+    batch.create(db.collection('users').doc(authUser.uid), profile);
+    batch.create(db.collection('deliveryAgents').doc(authUser.uid), agent);
+    await batch.commit();
+
+    return { uid: authUser.uid, profile, agent };
+  } catch (error) {
+    if (authUser) {
+      try {
+        await getAuth().deleteUser(authUser.uid);
+      } catch (cleanupError) {
+        console.error('Failed to remove Auth account after rider provisioning error:', cleanupError);
+      }
+    }
+    if (error instanceof HttpsError) throw error;
+    if (error.code === 'auth/email-already-exists') {
+      throw new HttpsError('already-exists', 'An account already exists for this email address.');
+    }
+    console.error('Delivery rider account provisioning failed:', error);
+    throw new HttpsError('internal', 'Could not create the rider account. Please try again.');
+  }
+});
+
+const getAssignedDeliveryBatch = async (batchId, agentUid) => {
+  let batchRef = db.collection('deliveryBatches').doc(batchId);
+  let batchSnapshot = await batchRef.get();
+  if (!batchSnapshot.exists) {
+    const match = await db.collection('deliveryBatches').where('id', '==', batchId).limit(1).get();
+    if (!match.empty) {
+      batchSnapshot = match.docs[0];
+      batchRef = batchSnapshot.ref;
+    }
+  }
+  if (!batchSnapshot.exists || batchSnapshot.data().agentId !== agentUid) {
+    throw new HttpsError('permission-denied', 'This delivery batch is not assigned to your account.');
+  }
+  return { batchRef, batch: batchSnapshot.data() };
+};
+
+const requireDeliveryAgent = async (request) => {
+  if (!request.auth) throw new HttpsError('unauthenticated', 'Sign in as the assigned delivery agent.');
+  const profileSnapshot = await db.collection('users').doc(request.auth.uid).get();
+  const profile = profileSnapshot.exists ? profileSnapshot.data() : null;
+  if (profile?.status !== 'active' || profile.role !== 'delivery_agent') {
+    throw new HttpsError('permission-denied', 'Only an active delivery agent can use delivery OTPs.');
+  }
+  return request.auth.uid;
+};
+
+const getDeliveryOtpRef = (orderId) => {
+  const otpDocumentId = crypto.createHash('sha256').update(String(orderId)).digest('hex');
+  return db.collection('deliveryOtps').doc(otpDocumentId);
+};
+
+const normalizePhoneNumber = (value) => {
+  const raw = String(value || '').trim();
+  const digits = raw.replace(/\D/g, '');
+  if (raw.startsWith('+')) return `+${digits}`;
+  if (digits.length === 10) return `+91${digits}`;
+  if (digits.startsWith('91') && digits.length === 12) return `+${digits}`;
+  return `+${digits}`;
+};
+
+const getDeliveryPhoneProofRef = (uid, authTime) => {
+  const proofId = crypto.createHash('sha256').update(`${uid}:${authTime}`).digest('hex');
+  return db.collection('deliveryPhoneProofs').doc(proofId);
+};
+
+exports.markDeliveryStopReached = onCall(async (request) => {
+  const agentUid = await requireDeliveryAgent(request);
+  const batchId = String(request.data?.batchId || '').trim();
+  const orderId = String(request.data?.orderId || '').trim();
+  if (!batchId || !orderId) throw new HttpsError('invalid-argument', 'A batch and order are required.');
+  const { batchRef } = await getAssignedDeliveryBatch(batchId, agentUid);
+  await db.runTransaction(async (transaction) => {
+    const snapshot = await transaction.get(batchRef);
+    if (!snapshot.exists) throw new HttpsError('not-found', 'Delivery batch not found.');
+    const batch = snapshot.data();
+    const stops = Array.isArray(batch.stops) ? [...batch.stops] : [];
+    const stopIndex = stops.findIndex((item) => String(item.orderId) === orderId);
+    if (stopIndex < 0) throw new HttpsError('not-found', 'This order is not part of the assigned batch.');
+    if (['delivered', 'failed'].includes(stops[stopIndex].status)) {
+      throw new HttpsError('failed-precondition', 'This delivery stop is already finalized.');
+    }
+    stops[stopIndex] = { ...stops[stopIndex], status: 'reached', reachedAt: new Date().toISOString() };
+    transaction.update(batchRef, { stops, status: 'in_transit', updatedAt: new Date() });
+  });
+  return { reached: true };
+});
+
+exports.markDeliveryStopFailed = onCall(async (request) => {
+  const agentUid = await requireDeliveryAgent(request);
+  const batchId = String(request.data?.batchId || '').trim();
+  const orderId = String(request.data?.orderId || '').trim();
+  const failureReason = String(request.data?.failureReason || 'Customer unavailable').trim();
+  const failureNotes = String(request.data?.failureNotes || '').trim().slice(0, 1000);
+  if (!batchId || !orderId) throw new HttpsError('invalid-argument', 'A batch and order are required.');
+  const { batchRef } = await getAssignedDeliveryBatch(batchId, agentUid);
+  const agentRef = db.collection('deliveryAgents').doc(agentUid);
+  await db.runTransaction(async (transaction) => {
+    const [batchSnapshot, agentSnapshot] = await Promise.all([
+      transaction.get(batchRef), transaction.get(agentRef)
+    ]);
+    if (!batchSnapshot.exists) throw new HttpsError('not-found', 'Delivery batch not found.');
+    const batch = batchSnapshot.data();
+    const stops = Array.isArray(batch.stops) ? [...batch.stops] : [];
+    const stopIndex = stops.findIndex((item) => String(item.orderId) === orderId);
+    if (stopIndex < 0) throw new HttpsError('not-found', 'This order is not part of the assigned batch.');
+    if (['delivered', 'failed'].includes(stops[stopIndex].status)) {
+      throw new HttpsError('failed-precondition', 'This delivery stop is already finalized.');
+    }
+
+    const failedAt = new Date().toISOString();
+    stops[stopIndex] = { ...stops[stopIndex], status: 'failed', failedAt, failureReason, failureNotes };
+    const hasPending = stops.some((item) => item.status === 'pending' || item.status === 'reached');
+    transaction.update(batchRef, {
+      stops,
+      status: hasPending ? 'in_transit' : 'completed',
+      ...(!hasPending ? { completedAt: failedAt } : {}),
+      updatedAt: new Date(failedAt)
+    });
+    if (agentSnapshot.exists) {
+      const agent = agentSnapshot.data();
+      transaction.update(agentRef, {
+        failedToday: Number(agent.failedToday || 0) + 1,
+        ...(!hasPending && agent.currentBatchId === batchId
+          ? {
+              status: 'available',
+              currentBatchId: null,
+              assignedOrdersCount: Math.max(0, Number(agent.assignedOrdersCount || 0) - Number(batch.totalOrders || stops.length))
+            }
+          : {}),
+        updatedAt: new Date(failedAt)
+      });
+    }
+  });
+  return { failed: true };
+});
+
+exports.prepareDeliveryOtpChallenge = onCall(async (request) => {
+  const agentUid = await requireDeliveryAgent(request);
+  const batchId = String(request.data?.batchId || '').trim();
+  const orderId = String(request.data?.orderId || '').trim();
+  if (!batchId || !orderId) throw new HttpsError('invalid-argument', 'A batch and order are required.');
+
+  const { batch } = await getAssignedDeliveryBatch(batchId, agentUid);
+  const stop = (batch.stops || []).find((item) => String(item.orderId) === orderId);
+  if (!stop) throw new HttpsError('not-found', 'This order is not part of the assigned batch.');
+  if (['delivered', 'failed'].includes(stop.status)) {
+    throw new HttpsError('failed-precondition', 'This delivery stop is already finalized.');
+  }
+  if (!stop.phone || String(stop.phone).replace(/\D/g, '').length < 10) {
+    throw new HttpsError('failed-precondition', 'A valid customer phone number is required to send the delivery OTP.');
+  }
+
+  const now = Date.now();
+  await getDeliveryOtpRef(orderId).set({
+    batchId,
+    orderId,
+    agentUid,
+    sentAtMs: now,
+    expiresAtMs: now + 10 * 60_000,
+    status: 'pending'
+  });
+  return { expiresInSeconds: 600 };
+});
+exports.verifyDeliveryOtp = onCall(async (request) => {
+  const agentUid = await requireDeliveryAgent(request);
+  const batchId = String(request.data?.batchId || '').trim();
+  const orderId = String(request.data?.orderId || '').trim();
+  const customerAuthToken = String(request.data?.customerAuthToken || '').trim();
+  const codCollectedAmount = Number(request.data?.codCollectedAmount || 0);
+  if (!batchId || !orderId || !customerAuthToken) {
+    throw new HttpsError('invalid-argument', 'Confirm the customer phone OTP before completing this delivery.');
+  }
+  if (!Number.isFinite(codCollectedAmount) || codCollectedAmount < 0) {
+    throw new HttpsError('invalid-argument', 'The COD collection amount is invalid.');
+  }
+
+  let customerIdentity;
+  try {
+    customerIdentity = await getAuth().verifyIdToken(customerAuthToken, true);
+  } catch (error) {
+    throw new HttpsError('permission-denied', 'Firebase could not verify the customer phone confirmation. Request a new OTP.');
+  }
+  const now = Date.now();
+  const authTimeMs = Number(customerIdentity.auth_time || 0) * 1000;
+  if (!customerIdentity.phone_number || now - authTimeMs > 5 * 60_000 || authTimeMs > now + 60_000) {
+    throw new HttpsError('permission-denied', 'The customer phone confirmation has expired. Request a new OTP.');
+  }
+
+  const { batchRef } = await getAssignedDeliveryBatch(batchId, agentUid);
+  const orderRef = db.collection('orders').doc(orderId);
+  const agentRef = db.collection('deliveryAgents').doc(agentUid);
+  const otpRef = getDeliveryOtpRef(orderId);
+  const phoneProofRef = getDeliveryPhoneProofRef(customerIdentity.uid, customerIdentity.auth_time);
+  const result = await db.runTransaction(async (transaction) => {
+    const [batchSnapshot, orderSnapshot, otpSnapshot, phoneProofSnapshot, agentSnapshot] = await Promise.all([
+      transaction.get(batchRef),
+      transaction.get(orderRef),
+      transaction.get(otpRef),
+      transaction.get(phoneProofRef),
+      transaction.get(agentRef)
+    ]);
+    if (!batchSnapshot.exists || !orderSnapshot.exists || !otpSnapshot.exists) {
+      return { error: 'Send a new OTP before completing this delivery.' };
+    }
+
+    const batch = batchSnapshot.data();
+    const stops = Array.isArray(batch.stops) ? [...batch.stops] : [];
+    const stopIndex = stops.findIndex((item) => String(item.orderId) === orderId);
+    const otpChallenge = otpSnapshot.data();
+    if (stopIndex < 0 || otpChallenge.batchId !== batchId || otpChallenge.agentUid !== agentUid) {
+      return { error: 'The phone confirmation does not belong to this assigned delivery.' };
+    }
+    if (stops[stopIndex].status === 'delivered') return { alreadyDelivered: true };
+    if (stops[stopIndex].status === 'failed') return { error: 'This delivery stop has been marked failed.' };
+    if (otpChallenge.status !== 'pending' || now > Number(otpChallenge.expiresAtMs || 0)) {
+      return { error: 'This phone confirmation has expired. Send a new OTP to the customer.' };
+    }
+    if (phoneProofSnapshot.exists) {
+      return { error: 'This customer phone confirmation has already been used. Request a new OTP.' };
+    }
+
+    const stop = stops[stopIndex];
+    if (normalizePhoneNumber(customerIdentity.phone_number) !== normalizePhoneNumber(stop.phone)) {
+      return { error: 'The verified phone number does not match this order’s customer phone.' };
+    }
+    if (stop.paymentMethod === 'COD' && codCollectedAmount <= 0) {
+      return { error: 'Enter the COD amount collected before completing this delivery.' };
+    }
+
+    const deliveredAt = new Date(now).toISOString();
+    const updatedStop = {
+      ...stop,
+      status: 'delivered',
+      deliveredAt,
+      otpVerified: true,
+      ...(stop.paymentMethod === 'COD' ? { codAmountCollected: codCollectedAmount } : {}),
+      ...(request.data?.proofPhotoUrl ? { proofPhotoUrl: String(request.data.proofPhotoUrl) } : {})
+    };
+    stops[stopIndex] = updatedStop;
+
+    const hasPending = stops.some((item) => item.status === 'pending' || item.status === 'reached');
+    const totalCodCollected = Number(batch.totalCodCollected || 0) +
+      (stop.paymentMethod === 'COD' ? codCollectedAmount : 0);
+    transaction.update(batchRef, {
+      stops,
+      status: hasPending ? 'in_transit' : 'completed',
+      ...(!hasPending ? { completedAt: deliveredAt } : {}),
+      totalCodCollected,
+      updatedAt: new Date(now)
+    });
+    transaction.set(orderRef, {
+      status: 'delivered',
+      deliveredAt,
+      deliveryOtpVerified: true,
+      ...(stop.paymentMethod === 'COD' ? { codAmountCollected } : {}),
+      ...(request.data?.proofPhotoUrl ? { proofOfDeliveryUrl: String(request.data.proofPhotoUrl) } : {}),
+      updatedAt: new Date(now)
+    }, { merge: true });
+    transaction.update(otpRef, { status: 'used', usedAtMs: now });
+    transaction.create(phoneProofRef, {
+      orderId,
+      batchId,
+      deliveryAgentUid: agentUid,
+      customerUid: customerIdentity.uid,
+      authTime: customerIdentity.auth_time,
+      usedAtMs: now
+    });
+    if (agentSnapshot.exists) {
+      const agent = agentSnapshot.data();
+      transaction.update(agentRef, {
+        completedToday: Number(agent.completedToday || 0) + 1,
+        ...(stop.paymentMethod === 'COD'
+          ? { codCollectedToday: Number(agent.codCollectedToday || 0) + codCollectedAmount }
+          : {}),
+        ...(hasPending || agent.currentBatchId !== batchId
+          ? {}
+          : {
+              status: 'available',
+              currentBatchId: null,
+              assignedOrdersCount: Math.max(0, Number(agent.assignedOrdersCount || 0) - Number(batch.totalOrders || stops.length))
+            }),
+        updatedAt: new Date(now)
+      });
+    }
+    return { delivered: true };
+  });
+
+  if (result.error) throw new HttpsError('failed-precondition', result.error);
+  return result;
+});
 exports.syncStaffRoleClaims = onDocumentWritten('users/{userId}', async (event) => {
   await syncClaimsFromProfile(event.params.userId);
 });

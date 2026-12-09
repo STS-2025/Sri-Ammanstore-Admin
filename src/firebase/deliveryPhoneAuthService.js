@@ -1,0 +1,93 @@
+import { deleteApp, getApp, initializeApp } from 'firebase/app';
+import {
+  connectAuthEmulator,
+  getAuth,
+  inMemoryPersistence,
+  RecaptchaVerifier,
+  setPersistence,
+  signInWithPhoneNumber,
+  signOut
+} from 'firebase/auth';
+import { isFirebaseConfigured } from './config';
+
+let phoneAuthSession = null;
+
+const clearRecaptcha = (session = phoneAuthSession) => {
+  if (!session) return;
+  try {
+    session.verifier?.clear();
+  } catch (error) {
+    console.warn('Could not clear delivery OTP reCAPTCHA:', error);
+  }
+  const host = session.host;
+  if (host) host.innerHTML = '';
+};
+
+const closeSession = async () => {
+  if (!phoneAuthSession) return;
+  const session = phoneAuthSession;
+  phoneAuthSession = null;
+  clearRecaptcha(session);
+  try {
+    await signOut(session.auth);
+  } catch (error) {
+    // The isolated Auth app may not have signed a user in yet.
+  }
+  try {
+    await deleteApp(session.app);
+  } catch (error) {
+    console.warn('Could not close isolated delivery OTP Auth app:', error);
+  }
+};
+
+const formatToE164 = (value) => {
+  const raw = String(value || '').trim();
+  if (raw.startsWith('+')) {
+    if (!/^\+[1-9]\d{7,14}$/.test(raw)) throw new Error('Enter a valid customer phone number in international format.');
+    return raw;
+  }
+  const digits = raw.replace(/\D/g, '');
+  if (digits.length === 10 && /^[6-9]/.test(digits)) return `+91${digits}`;
+  if (digits.startsWith('91') && digits.length === 12 && /^[6-9]/.test(digits.slice(2))) return `+${digits}`;
+  throw new Error('Enter a valid customer phone number with its country code.');
+};
+
+export const sendDeliveryPhoneOtp = async (phoneNumber, recaptchaContainerId) => {
+  if (!isFirebaseConfigured) throw new Error('Firebase Phone Auth is not configured.');
+  await closeSession();
+
+  const host = document.getElementById(recaptchaContainerId);
+  if (!host) throw new Error('Could not initialize the phone verification challenge.');
+  host.innerHTML = '';
+
+  const app = initializeApp(getApp().options, `delivery-phone-otp-${Date.now()}-${crypto.randomUUID()}`);
+  const auth = getAuth(app);
+  try {
+    await setPersistence(auth, inMemoryPersistence);
+    if (import.meta.env.VITE_USE_FIREBASE_EMULATOR === 'true') {
+      connectAuthEmulator(auth, 'http://localhost:9099', { disableWarnings: true });
+    }
+    phoneAuthSession = { app, auth, verifier: null, host, confirmation: null };
+    const verifier = new RecaptchaVerifier(auth, recaptchaContainerId, { size: 'invisible' });
+    phoneAuthSession.verifier = verifier;
+    const confirmation = await signInWithPhoneNumber(auth, formatToE164(phoneNumber), verifier);
+    phoneAuthSession.confirmation = confirmation;
+    return { phoneNumber: formatToE164(phoneNumber) };
+  } catch (error) {
+    await closeSession();
+    throw error;
+  }
+};
+
+export const confirmDeliveryPhoneOtp = async (code) => {
+  if (!phoneAuthSession?.confirmation) throw new Error('Send a new OTP before verifying it.');
+  const session = phoneAuthSession;
+  const credential = await session.confirmation.confirm(String(code || '').trim());
+  try {
+    return await credential.user.getIdToken(true);
+  } finally {
+    await closeSession();
+  }
+};
+
+export const cancelDeliveryPhoneOtp = closeSession;

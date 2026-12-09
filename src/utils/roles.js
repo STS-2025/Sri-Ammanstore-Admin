@@ -85,12 +85,8 @@ export const ROLE_DEFINITIONS = {
     description: 'Order item picking, verification weighing, packing and shipping label generation.',
     defaultRoute: '/orders',
     permissions: [
-      PERMISSIONS.DASHBOARD_VIEW,
-      PERMISSIONS.DASHBOARD_OPERATIONAL_METRICS,
       PERMISSIONS.ORDERS_VIEW,
-      PERMISSIONS.ORDERS_PACK,
-      PERMISSIONS.ORDERS_PRINT,
-      PERMISSIONS.INVENTORY_VIEW
+      PERMISSIONS.ORDERS_PACK
     ]
   },
   [ROLES.DELIVERY_MANAGER]: {

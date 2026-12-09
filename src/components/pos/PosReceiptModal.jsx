@@ -3,9 +3,11 @@ import { X, Printer, CheckCircle2, Store, FileText, Download } from 'lucide-reac
 import { formatCurrency, formatDateTime } from '../../utils/formatters';
 import { useAuth } from '../../hooks/useAuth';
 import { ROLE_DEFINITIONS } from '../../utils/roles';
+import { useBusinessSettings } from '../../hooks/useBusinessSettings';
 
 export const PosReceiptModal = ({ isOpen, onClose, order, onNewBilling, nextActionLabel = '+ Start Next Billing' }) => {
   const { userRole } = useAuth();
+  const businessSettings = useBusinessSettings();
   const [showPrintPrompt, setShowPrintPrompt] = useState(false);
   const [printChoice, setPrintChoice] = useState('no');
   const printYesButtonRef = useRef(null);
@@ -246,11 +248,11 @@ export const PosReceiptModal = ({ isOpen, onClose, order, onNewBilling, nextActi
             <div className="p-5 space-y-4 font-mono text-xs bg-white border shadow-lg pos-receipt-print-content w-80 border-slate-300 rounded-xl text-slate-900 print:w-full print:rounded-none print:shadow-none print:border-0 print:p-0">
             {/* Header */}
               <div className="pb-1 space-y-1 text-center border-b-2 border-black print:border-black">
-              <h1 className="font-sans text-sm font-black tracking-tight uppercase">SRI AMMAN STORE</h1>
+              <h1 className="font-sans text-sm font-black tracking-tight uppercase">{(businessSettings.storeName || 'Store').toUpperCase()}</h1>
               <p className="text-[10px] leading-tight text-slate-600">
-                142, Cross Cut Road, Gandhipuram<br />
-                Coimbatore - 641012 • Ph: +91 98401 22334<br />
-                {!isManualOrder && <strong>GSTIN: 33AAAAA0000A1Z5</strong>}
+                {businessSettings.storeAddress || 'Store address is not configured in Business Settings.'}<br />
+                {[businessSettings.storePhone && `Ph: ${businessSettings.storePhone}`, businessSettings.storeEmail].filter(Boolean).join(' / ')}<br />
+                {!isManualOrder && businessSettings.gstin && <strong>GSTIN: {businessSettings.gstin}</strong>}
               </p>
               <div className="pt-1 text-[10px] uppercase font-bold text-slate-900">
                 COUNTER POS CASH MEMO
@@ -354,7 +356,7 @@ export const PosReceiptModal = ({ isOpen, onClose, order, onNewBilling, nextActi
 
             {/* Footer */}
               <div className="text-center text-[10px] text-slate-500 space-y-1 pt-2 border-t-2 border-dashed border-black print:border-black">
-              <p className="font-bold text-slate-900">Thank you for shopping at Sri Amman Store!</p>
+              {businessSettings.invoiceFooterNote && <p className="font-bold text-slate-900">{businessSettings.invoiceFooterNote}</p>}
               <p className="font-bold text-slate-600">Please visit again • Fresh & Authentic Groceries</p>
             </div>
           </div>

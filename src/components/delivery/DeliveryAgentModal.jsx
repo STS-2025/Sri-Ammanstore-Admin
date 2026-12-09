@@ -4,6 +4,7 @@ import { X, User, Phone, Truck, ShieldCheck, MapPin, Award } from 'lucide-react'
 export const DeliveryAgentModal = ({ isOpen, onClose, onSave, agent = null }) => {
   const [formData, setFormData] = useState({
     name: '',
+    email: '',
     tamilName: '',
     mobile: '',
     photo: '',
@@ -16,11 +17,13 @@ export const DeliveryAgentModal = ({ isOpen, onClose, onSave, agent = null }) =>
   });
 
   const [errors, setErrors] = useState({});
+  const [passwordFields, setPasswordFields] = useState({ password: '', confirmPassword: '' });
 
   useEffect(() => {
     if (agent) {
       setFormData({
         name: agent.name || '',
+        email: agent.email || agent.emailAddress || agent.userEmail || '',
         tamilName: agent.tamilName || '',
         mobile: agent.mobile || '',
         photo: agent.photo || '',
@@ -34,6 +37,7 @@ export const DeliveryAgentModal = ({ isOpen, onClose, onSave, agent = null }) =>
     } else {
       setFormData({
         name: '',
+        email: '',
         tamilName: '',
         mobile: '',
         photo: 'https://images.unsplash.com/photo-1534528741775-53994a69daeb?auto=format&fit=crop&w=200&q=80',
@@ -46,6 +50,7 @@ export const DeliveryAgentModal = ({ isOpen, onClose, onSave, agent = null }) =>
       });
     }
     setErrors({});
+    setPasswordFields({ password: '', confirmPassword: '' });
   }, [agent, isOpen]);
 
   if (!isOpen) return null;
@@ -53,8 +58,11 @@ export const DeliveryAgentModal = ({ isOpen, onClose, onSave, agent = null }) =>
   const validate = () => {
     const errs = {};
     if (!formData.name.trim()) errs.name = 'Agent name is required';
+    if (!agent && !formData.email.trim()) errs.email = 'Email is required to create a rider login';
     if (!formData.mobile.trim()) errs.mobile = 'Mobile number is required';
     if (!formData.vehicleNumber.trim()) errs.vehicleNumber = 'Vehicle number (e.g. TN 38 BZ 4040) is required';
+    if (!agent && passwordFields.password.length < 6) errs.password = 'Use at least 6 characters';
+    if (!agent && passwordFields.confirmPassword !== passwordFields.password) errs.confirmPassword = 'Passwords do not match';
     setErrors(errs);
     return Object.keys(errs).length === 0;
   };
@@ -62,7 +70,7 @@ export const DeliveryAgentModal = ({ isOpen, onClose, onSave, agent = null }) =>
   const handleSubmit = (e) => {
     e.preventDefault();
     if (!validate()) return;
-    onSave(formData);
+    onSave(formData, passwordFields);
   };
 
   return (
@@ -119,6 +127,47 @@ export const DeliveryAgentModal = ({ isOpen, onClose, onSave, agent = null }) =>
               />
             </div>
           </div>
+
+          <div>
+            <label className="block text-xs font-semibold text-slate-700 uppercase tracking-wider mb-1">
+              Rider Email {!agent && '*'}
+            </label>
+            <input
+              type="email"
+              value={formData.email}
+              onChange={(e) => setFormData({ ...formData, email: e.target.value })}
+              placeholder="rider@example.com"
+              className="w-full px-3.5 py-2 text-sm rounded-lg border border-slate-300 focus:ring-2 focus:ring-emerald-500 outline-none"
+            />
+            {errors.email && <p className="text-xs text-rose-600 mt-1">{errors.email}</p>}
+          </div>
+
+          {!agent && (
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+              <div>
+                <label className="block text-xs font-semibold text-slate-700 uppercase tracking-wider mb-1">Password *</label>
+                <input
+                  type="password"
+                  autoComplete="new-password"
+                  value={passwordFields.password}
+                  onChange={(e) => setPasswordFields({ ...passwordFields, password: e.target.value })}
+                  className={`w-full px-3.5 py-2 text-sm rounded-lg border ${errors.password ? 'border-rose-500 bg-rose-50' : 'border-slate-300'} focus:ring-2 focus:ring-emerald-500 outline-none`}
+                />
+                {errors.password && <p className="text-xs text-rose-600 mt-1">{errors.password}</p>}
+              </div>
+              <div>
+                <label className="block text-xs font-semibold text-slate-700 uppercase tracking-wider mb-1">Confirm Password *</label>
+                <input
+                  type="password"
+                  autoComplete="new-password"
+                  value={passwordFields.confirmPassword}
+                  onChange={(e) => setPasswordFields({ ...passwordFields, confirmPassword: e.target.value })}
+                  className={`w-full px-3.5 py-2 text-sm rounded-lg border ${errors.confirmPassword ? 'border-rose-500 bg-rose-50' : 'border-slate-300'} focus:ring-2 focus:ring-emerald-500 outline-none`}
+                />
+                {errors.confirmPassword && <p className="text-xs text-rose-600 mt-1">{errors.confirmPassword}</p>}
+              </div>
+            </div>
+          )}
 
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
             <div>
@@ -213,13 +262,13 @@ export const DeliveryAgentModal = ({ isOpen, onClose, onSave, agent = null }) =>
 
           <div>
             <label className="block text-xs font-semibold text-slate-700 uppercase tracking-wider mb-1">
-              Residential Address (Coimbatore)
+              Residential Address
             </label>
             <input
               type="text"
               value={formData.address}
               onChange={(e) => setFormData({ ...formData, address: e.target.value })}
-              placeholder="e.g. 12, Raja Street, Town Hall, Coimbatore"
+              placeholder="Street, locality, city"
               className="w-full px-3.5 py-2 text-sm rounded-lg border border-slate-300 focus:ring-2 focus:ring-emerald-500 outline-none"
             />
           </div>

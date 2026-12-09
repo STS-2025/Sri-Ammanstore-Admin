@@ -20,6 +20,7 @@ import { formatCurrency, formatDateTime } from '../../utils/formatters';
 import { useNotification } from '../../context/NotificationContext';
 import { useAuth } from '../../hooks/useAuth';
 import { usePermissions } from '../../hooks/usePermissions';
+import { useBusinessSettings } from '../../hooks/useBusinessSettings';
 import { PERMISSIONS } from '../../utils/permissions';
 import { COLLECTIONS } from '../../firebase/collections';
 import { getAllOrders } from '../../firebase/orderService';
@@ -84,6 +85,7 @@ const findProductByBarcodeOrSku = (products, value) => {
 
 export const CreateManualOrderPage = () => {
   const notify = useNotification();
+  const businessSettings = useBusinessSettings();
   const { currentUser, userRole } = useAuth();
   const { can } = usePermissions();
   const location = useLocation();
@@ -794,7 +796,7 @@ export const CreateManualOrderPage = () => {
       return undefined;
     }
 
-    const upiPaymentUrl = `upi://pay?pa=${encodeURIComponent(upiId)}&pn=${encodeURIComponent('Sri Amman Store')}&am=${upiQrAmount.toFixed(2)}&cu=INR`;
+    const upiPaymentUrl = `upi://pay?pa=${encodeURIComponent(upiId)}&pn=${encodeURIComponent(businessSettings.storeName || 'Store')}&am=${upiQrAmount.toFixed(2)}&cu=INR`;
     let cancelled = false;
     QRCode.toDataURL(upiPaymentUrl, {
       width: 240,
@@ -1003,9 +1005,9 @@ export const CreateManualOrderPage = () => {
         customerPhone: selectedCustomer ? (selectedCustomer.mobile || selectedCustomer.phone) : '',
         customerId: selectedCustomer ? (selectedCustomer.customerId || selectedCustomer.id) : null,
         deliveryAddress: selectedCustomer?.address || {
-          addressLine: 'In-Store Counter Purchase',
-          locality: 'Gandhipuram Store',
-          pincode: '641012'
+          addressLine: businessSettings.storeAddress || 'In-Store Counter Purchase',
+          locality: '',
+          pincode: ''
         },
         items: normalizedItems,
         itemsCount: cartItems.length,
