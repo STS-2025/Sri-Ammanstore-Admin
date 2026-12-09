@@ -124,7 +124,7 @@ export const DeliveryAgentMobileView = ({
     setOtpSent(false);
     setOtpError('');
     try {
-      await sendDeliveryPhoneOtp(stop.phone, 'delivery-otp-recaptcha');
+      await sendDeliveryPhoneOtp(stop.phone);
       await prepareDeliveryOtpChallenge(activeBatch.id, stop.orderId);
       setOtpSent(true);
     } catch (error) {
@@ -145,7 +145,6 @@ export const DeliveryAgentMobileView = ({
     setCodAmountCollected(stop.paymentMethod === 'COD' ? stop.codAmount : '');
     setProofPhotoUrl('https://images.unsplash.com/photo-1549465220-1a8b9238cd48?auto=format&fit=crop&w=400&q=80');
     setSignatureCaptured(false);
-    handleSendOtp(stop);
   };
 
   const handleOpenFailModal = (stop) => {
@@ -218,7 +217,6 @@ export const DeliveryAgentMobileView = ({
 
   return (
     <>
-    <div id="delivery-otp-recaptcha" className="delivery-otp-recaptcha fixed bottom-0 right-0 z-[100]" />
     <div className="max-w-md mx-auto bg-slate-100 min-h-screen pb-16 shadow-2xl border-x border-slate-200">
       {/* Top Mobile Bar */}
       <div className="bg-slate-900 text-white p-4 sticky top-16 z-20 shadow-md">

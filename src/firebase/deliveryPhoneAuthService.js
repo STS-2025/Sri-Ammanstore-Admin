@@ -20,7 +20,7 @@ const clearRecaptcha = (session = phoneAuthSession) => {
     console.warn('Could not clear delivery OTP reCAPTCHA:', error);
   }
   const host = session.host;
-  if (host) host.innerHTML = '';
+  if (host) host.remove();
 };
 
 const closeSession = async () => {
@@ -62,33 +62,52 @@ const getPhoneAuthError = (error) => {
   if (error?.code === 'auth/operation-not-allowed') {
     return new Error('Phone sign-in is disabled for this Firebase project. Enable the Phone provider in Firebase Authentication.');
   }
+  if (error?.code === 'auth/too-many-requests') {
+    return new Error('Firebase temporarily blocked OTP requests after too many attempts. Wait a while before trying again.');
+  }
+  if (String(error?.message || '').toLowerCase().includes('already been rendered')) {
+    return new Error('The phone verification widget was already used. Close this delivery window and reopen it before requesting another OTP.');
+  }
   return error;
 };
 
-export const sendDeliveryPhoneOtp = async (phoneNumber, recaptchaContainerId) => {
+export const sendDeliveryPhoneOtp = async (phoneNumber) => {
   if (!isFirebaseConfigured) throw new Error('Firebase Phone Auth is not configured.');
   await closeSession();
 
-  const host = document.getElementById(recaptchaContainerId);
-  if (!host) throw new Error('Could not initialize the phone verification challenge.');
-  host.innerHTML = '';
+  const host = document.createElement('div');
+  host.id = `delivery-otp-recaptcha-${crypto.randomUUID()}`;
+  host.className = 'delivery-otp-recaptcha fixed bottom-0 right-0 z-[100]';
+  document.body.appendChild(host);
 
-  const app = initializeApp(getApp().options, `delivery-phone-otp-${Date.now()}-${crypto.randomUUID()}`);
-  const auth = getAuth(app);
+  let app;
   try {
+    app = initializeApp(getApp().options, `delivery-phone-otp-${Date.now()}-${crypto.randomUUID()}`);
+    const auth = getAuth(app);
     await setPersistence(auth, inMemoryPersistence);
     if (import.meta.env.VITE_USE_FIREBASE_EMULATOR === 'true') {
       connectAuthEmulator(auth, 'http://localhost:9099', { disableWarnings: true });
     }
     phoneAuthSession = { app, auth, verifier: null, host, confirmation: null };
-    const verifier = new RecaptchaVerifier(auth, recaptchaContainerId, { size: 'invisible', badge: 'inline' });
+    const verifier = new RecaptchaVerifier(auth, host, { size: 'invisible', badge: 'inline' });
     phoneAuthSession.verifier = verifier;
     await verifier.render();
     const confirmation = await signInWithPhoneNumber(auth, formatToE164(phoneNumber), verifier);
     phoneAuthSession.confirmation = confirmation;
     return { phoneNumber: formatToE164(phoneNumber) };
   } catch (error) {
-    await closeSession();
+    if (phoneAuthSession?.host === host) {
+      await closeSession();
+    } else {
+      host.remove();
+      if (app) {
+        try {
+          await deleteApp(app);
+        } catch (cleanupError) {
+          console.warn('Could not close failed delivery OTP Auth app:', cleanupError);
+        }
+      }
+    }
     throw getPhoneAuthError(error);
   }
 };
