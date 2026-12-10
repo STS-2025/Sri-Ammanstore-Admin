@@ -337,7 +337,9 @@ export const ProductFormModal = ({
           safetyStock: 15
         });
       }
-      variants[0] = { ...variants[0], [field]: value };
+      const selectedIndex = variants.findIndex((variant) => variant.id === merchandisingVariantId);
+      const targetIndex = selectedIndex >= 0 ? selectedIndex : 0;
+      variants[targetIndex] = { ...variants[targetIndex], [field]: value };
       return { ...prev, variants };
     });
   };
@@ -510,13 +512,14 @@ export const ProductFormModal = ({
     : DEFAULT_UNITS.find((unit) => unit.symbol === formData.baseUnitSymbol)?.quickAddSizes || [];
   const quickAddSymbol = selectedUnit?.symbol || formData.baseUnitSymbol || 'g';
 
-  // Pricing calculations for first variant
+  // Pricing calculations for the currently selected variant
   const safeVariants = Array.isArray(formData?.variants) ? formData.variants : [];
   const primaryVar = safeVariants[0] || {};
-  const discountAmount = Math.max(0, (primaryVar.mrp || 0) - (primaryVar.sellingPrice || 0));
-  const discountPercent = primaryVar.mrp > 0 ? Math.round((discountAmount / primaryVar.mrp) * 100) : 0;
-  const grossProfit = Math.max(0, (primaryVar.sellingPrice || 0) - (primaryVar.purchasePrice || 0));
-  const profitMarginPercent = primaryVar.sellingPrice > 0 ? Math.round((grossProfit / primaryVar.sellingPrice) * 100) : 0;
+  const selectedVariant = safeVariants.find((variant) => variant.id === merchandisingVariantId) || primaryVar;
+  const discountAmount = Math.max(0, (selectedVariant.mrp || 0) - (selectedVariant.sellingPrice || 0));
+  const discountPercent = selectedVariant.mrp > 0 ? Math.round((discountAmount / selectedVariant.mrp) * 100) : 0;
+  const grossProfit = Math.max(0, (selectedVariant.sellingPrice || 0) - (selectedVariant.purchasePrice || 0));
+  const profitMarginPercent = selectedVariant.sellingPrice > 0 ? Math.round((grossProfit / selectedVariant.sellingPrice) * 100) : 0;
 
   return (
     <FormModal
@@ -561,11 +564,25 @@ export const ProductFormModal = ({
               <div className="flex items-center justify-between border-b border-emerald-200/80 pb-2">
                 <span className="font-bold text-xs text-emerald-950 flex items-center gap-1.5">
                   <Zap className="w-4 h-4 text-emerald-600 fill-emerald-500" />
-                  Primary Variant Pricing & Main Image (Quick Setup)
+                  Selected Variant Pricing & Main Image (Quick Setup)
                 </span>
                 <span className="text-[10px] uppercase font-bold bg-emerald-200 text-emerald-900 px-2 py-0.5 rounded">
                   Required Details
                 </span>
+              </div>
+
+              <div>
+                <label htmlFor="basic-variant" className="input-label text-xs font-semibold text-emerald-900">Pack Variant</label>
+                <select
+                  id="basic-variant"
+                  value={selectedVariant.id || ''}
+                  onChange={(event) => setMerchandisingVariantId(event.target.value)}
+                  className="input-text text-xs bg-white border-emerald-300"
+                >
+                  {safeVariants.map((variant, index) => (
+                    <option key={variant.id || index} value={variant.id}>{variant.name || `Variant ${index + 1}`}</option>
+                  ))}
+                </select>
               </div>
 
               <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 text-xs">
@@ -577,7 +594,7 @@ export const ProductFormModal = ({
                     type="number"
                     min="0"
                     step="any"
-                    value={primaryVar.sellingPrice ?? ''}
+                    value={selectedVariant.sellingPrice ?? ''}
                     onChange={(e) => updatePrimaryVariant('sellingPrice', Number(e.target.value))}
                     placeholder="e.g. 115"
                     className="input-text text-xs font-mono font-bold text-emerald-900 bg-white border-emerald-300 focus:border-emerald-600"
@@ -592,7 +609,7 @@ export const ProductFormModal = ({
                     type="number"
                     min="0"
                     step="any"
-                    value={primaryVar.mrp ?? ''}
+                    value={selectedVariant.mrp ?? ''}
                     onChange={(e) => updatePrimaryVariant('mrp', Number(e.target.value))}
                     placeholder="e.g. 130"
                     className="input-text text-xs font-mono bg-white border-slate-300"
@@ -604,7 +621,7 @@ export const ProductFormModal = ({
                   <input
                     type="number"
                     min="0"
-                    value={primaryVar.stock ?? ''}
+                    value={selectedVariant.stock ?? ''}
                     onChange={(e) => updatePrimaryVariant('stock', Number(e.target.value))}
                     placeholder="e.g. 50"
                     className="input-text text-xs font-mono bg-white border-slate-300"
@@ -615,7 +632,7 @@ export const ProductFormModal = ({
                   <label className="input-label font-semibold text-slate-800">Pack Size Label</label>
                   <input
                     type="text"
-                    value={primaryVar.name ?? ''}
+                    value={selectedVariant.name ?? ''}
                     onChange={(e) => updatePrimaryVariant('name', e.target.value)}
                     placeholder="e.g. 500g Pack"
                     className="input-text text-xs bg-white border-slate-300"
@@ -951,8 +968,22 @@ export const ProductFormModal = ({
           <div className="space-y-4 animate-in fade-in">
             <div className="p-4 bg-slate-50 border border-slate-200 rounded-2xl space-y-3">
               <span className="font-bold text-xs text-slate-900 block border-b border-slate-200 pb-2">
-                Primary Variant Commercial Pricing & Stock
+                Selected Variant Commercial Pricing & Stock
               </span>
+
+              <div>
+                <label htmlFor="pricing-variant" className="input-label">Pack Variant</label>
+                <select
+                  id="pricing-variant"
+                  value={selectedVariant.id || ''}
+                  onChange={(event) => setMerchandisingVariantId(event.target.value)}
+                  className="input-text text-xs"
+                >
+                  {safeVariants.map((variant, index) => (
+                    <option key={variant.id || index} value={variant.id}>{variant.name || `Variant ${index + 1}`}</option>
+                  ))}
+                </select>
+              </div>
 
               <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 text-xs">
                 <div>
@@ -963,7 +994,7 @@ export const ProductFormModal = ({
                     type="number"
                     min="0"
                     step="any"
-                    value={primaryVar.sellingPrice ?? ''}
+                    value={selectedVariant.sellingPrice ?? ''}
                     onChange={(e) => updatePrimaryVariant('sellingPrice', Number(e.target.value))}
                     placeholder="e.g. 115"
                     className="input-text text-xs font-mono font-bold text-emerald-800 bg-white border-emerald-300"
@@ -976,7 +1007,7 @@ export const ProductFormModal = ({
                     type="number"
                     min="0"
                     step="any"
-                    value={primaryVar.mrp ?? ''}
+                    value={selectedVariant.mrp ?? ''}
                     onChange={(e) => updatePrimaryVariant('mrp', Number(e.target.value))}
                     placeholder="e.g. 130"
                     className="input-text text-xs font-mono bg-white"
@@ -989,7 +1020,7 @@ export const ProductFormModal = ({
                     type="number"
                     min="0"
                     step="any"
-                    value={primaryVar.purchasePrice ?? ''}
+                    value={selectedVariant.purchasePrice ?? ''}
                     onChange={(e) => updatePrimaryVariant('purchasePrice', Number(e.target.value))}
                     placeholder="e.g. 90"
                     className="input-text text-xs font-mono bg-white"
@@ -1001,7 +1032,7 @@ export const ProductFormModal = ({
                   <input
                     type="number"
                     min="0"
-                    value={primaryVar.stock ?? ''}
+                    value={selectedVariant.stock ?? ''}
                     onChange={(e) => updatePrimaryVariant('stock', Number(e.target.value))}
                     placeholder="e.g. 40"
                     className="input-text text-xs font-mono bg-white"
@@ -1012,15 +1043,15 @@ export const ProductFormModal = ({
 
             <div className="p-4 rounded-xl bg-slate-50 border border-slate-200 grid grid-cols-2 sm:grid-cols-4 gap-3 text-xs">
               <div>
-                <span className="text-slate-400 block mb-0.5">Primary Variant MRP:</span>
+                <span className="text-slate-400 block mb-0.5">Selected Variant MRP:</span>
                 <span className="font-bold text-slate-900 font-sans text-sm">
-                  {formatCurrency(primaryVar.mrp || 0)}
+                  {formatCurrency(selectedVariant.mrp || 0)}
                 </span>
               </div>
               <div>
                 <span className="text-slate-400 block mb-0.5">Selling Price:</span>
                 <span className="font-bold text-emerald-700 font-sans text-sm">
-                  {formatCurrency(primaryVar.sellingPrice || 0)}
+                  {formatCurrency(selectedVariant.sellingPrice || 0)}
                 </span>
               </div>
               <div>
