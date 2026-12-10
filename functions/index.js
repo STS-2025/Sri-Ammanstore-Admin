@@ -444,7 +444,7 @@ exports.verifyDeliveryOtp = onCall(async (request) => {
       status: 'delivered',
       deliveredAt,
       deliveryOtpVerified: true,
-      ...(stop.paymentMethod === 'COD' ? { codAmountCollected } : {}),
+      ...(stop.paymentMethod === 'COD' ? { codAmountCollected: codCollectedAmount } : {}),
       ...(request.data?.proofPhotoUrl ? { proofOfDeliveryUrl: String(request.data.proofPhotoUrl) } : {}),
       updatedAt: new Date(now)
     }, { merge: true });

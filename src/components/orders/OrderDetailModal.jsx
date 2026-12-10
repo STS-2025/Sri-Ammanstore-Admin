@@ -95,7 +95,8 @@ export const OrderDetailModal = ({
       ? northSouthKm >= 0 ? 'North' : 'South'
       : eastWestKm >= 0 ? 'East' : 'West'
     : null;
-  const mapEmbedUrl = `https://maps.google.com/maps?saddr=${encodeURIComponent(storeAddress)}&daddr=${encodeURIComponent(destination)}&output=embed`;
+  const storeMapOrigin = hasStoreCoordinates ? `${storeLatitude},${storeLongitude}` : storeAddress;
+  const mapEmbedUrl = `https://maps.google.com/maps?saddr=${encodeURIComponent(storeMapOrigin)}&daddr=${encodeURIComponent(destination)}&output=embed`;
 
   const handleAdvanceStatus = async (nextStatus) => {
     setIsUpdating(true);
@@ -261,7 +262,7 @@ export const OrderDetailModal = ({
                 <div className="flex items-center justify-between gap-2 rounded-lg bg-indigo-50 px-2.5 py-2 text-[11px]">
                   <span className="flex items-center gap-1.5 text-slate-600">
                     <Compass className="w-3.5 h-3.5 text-indigo-600" />
-                    Direction from store
+                    Delivery zone from store
                   </span>
                   <span className="font-bold text-indigo-800">
                     {deliveryDirection ? `${deliveryDirection} Zone` : hasCoordinates ? 'Store coordinates unavailable' : 'Coordinates unavailable'}
@@ -367,7 +368,11 @@ export const OrderDetailModal = ({
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-slate-100">
-                  {(order.items || []).map((item, idx) => (
+                  {(order.items || []).map((item, idx) => {
+                    const itemPickStatus = order.status === 'picked' && item.pickStatus === 'pending'
+                      ? 'picked'
+                      : item.pickStatus;
+                    return (
                     <tr key={idx} className="hover:bg-slate-50/50">
                       <td className="py-2.5 px-3">
                         <div className="font-bold text-slate-900">{item.productName}</div>
@@ -382,20 +387,21 @@ export const OrderDetailModal = ({
                       {!isManualOrder && <td className="py-2.5 px-3 text-center">
                         <span
                           className={`text-[10px] font-bold px-2 py-0.5 rounded-full uppercase ${
-                            item.pickStatus === 'packed'
+                            itemPickStatus === 'packed'
                               ? 'bg-emerald-100 text-emerald-800'
-                              : item.pickStatus === 'picked'
+                              : itemPickStatus === 'picked'
                               ? 'bg-indigo-100 text-indigo-800'
-                              : item.pickStatus === 'replaced'
+                              : itemPickStatus === 'replaced'
                               ? 'bg-purple-100 text-purple-800'
                               : 'bg-amber-100 text-amber-800'
                           }`}
                         >
-                          {item.pickStatus}
+                          {itemPickStatus}
                         </span>
                       </td>}
                     </tr>
-                  ))}
+                    );
+                  })}
                 </tbody>
               </table>
             </div>
@@ -430,13 +436,28 @@ export const OrderDetailModal = ({
                 </button>
               )}
 
-              {order.status === 'picking' && (
+              {order.status === 'picking' && order.assignedPickerName && (
+                <span className="rounded-lg border border-indigo-200 bg-indigo-50 px-3 py-2 text-indigo-800">
+                  Picking assigned to <strong>{order.assignedPickerName}</strong>
+                </span>
+              )}
+
+              {order.status === 'picking' && isStoreManager && (
+                <button
+                  disabled={isUpdating}
+                  onClick={() => handleAdvanceStatus('picked')}
+                  className="btn-primary"
+                >
+                  <CheckCircle2 className="w-3.5 h-3.5" />
+                  <span>Mark Order Picked</span>
+                </button>
+              )}
+
+              {order.status === 'picked' && (
                 <>
-                  {order.assignedPickerName && (
-                    <span className="rounded-lg border border-indigo-200 bg-indigo-50 px-3 py-2 text-indigo-800">
-                      Picking assigned to <strong>{order.assignedPickerName}</strong>
-                    </span>
-                  )}
+                  <span className="rounded-lg border border-emerald-200 bg-emerald-50 px-3 py-2 text-emerald-800">
+                    Fulfillment staff completed picking. Order status is <strong>Picked</strong>.
+                  </span>
                   <button
                     disabled={isUpdating}
                     onClick={() => handleAdvanceStatus('packed')}
@@ -500,14 +521,14 @@ export const OrderDetailModal = ({
             <div className="w-full max-w-md rounded-2xl border border-slate-200 bg-white p-5 shadow-2xl">
               <div className="mb-4">
                 <h4 id="picker-assignment-title" className="text-base font-bold text-slate-900">Assign Picking Work</h4>
-                <p className="mt-1 text-xs text-slate-500">Choose an active Packing &amp; Fulfillment staff member. The order will move to Picking after assignment.</p>
+                <p className="mt-1 text-xs text-slate-500">Choose active Packing &amp; Fulfillment staff or an administrator. The order will move to Picking after assignment.</p>
               </div>
 
               {isLoadingPackingStaff ? (
                 <p className="py-5 text-center text-sm text-slate-500">Loading available staff…</p>
               ) : packingStaff.length ? (
                 <label className="block space-y-1.5 text-xs font-semibold text-slate-700">
-                  Packing &amp; Fulfillment Staff
+                  Picker or Administrator
                   <select
                     value={selectedPickerId}
                     onChange={(event) => setSelectedPickerId(event.target.value)}
@@ -521,7 +542,7 @@ export const OrderDetailModal = ({
                   </select>
                 </label>
               ) : (
-                <p className="rounded-lg bg-amber-50 p-3 text-sm text-amber-800">No active Packing &amp; Fulfillment staff accounts are available. The order remains confirmed.</p>
+                <p className="rounded-lg bg-amber-50 p-3 text-sm text-amber-800">No active fulfillment staff or administrator accounts are available. The order remains confirmed.</p>
               )}
 
               <div className="mt-5 flex justify-end gap-2">
@@ -548,7 +569,7 @@ export const OrderDetailModal = ({
               <div className="min-w-0">
                 <h4 className="text-sm font-bold text-slate-900">Store to Delivery Route</h4>
                 <p className="text-xs text-slate-500 truncate">
-                  From {storeAddress} to {hasCoordinates ? `Lat ${latitude}, Lng ${longitude}` : mapSearch}
+                  From {storeAddress} ({storeLatitude}, {storeLongitude}) to {hasCoordinates ? `Lat ${latitude}, Lng ${longitude}` : mapSearch}
                 </p>
               </div>
               <button

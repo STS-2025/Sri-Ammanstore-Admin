@@ -5,7 +5,7 @@ import { INITIAL_PRODUCTS } from '../data/grocerySeedData';
 import { logActivity } from './auditLogger';
 
 const LOCAL_STORAGE_KEY = 'grocery_admin_products_v2';
-const LEGACY_PRODUCT_FIELDS = ['options', 'imageUrl', 'frontImageUrl', 'backImageUrl', 'image', 'sku', 'barcode'];
+const LEGACY_PRODUCT_FIELDS = ['options', 'imageUrl', 'frontImageUrl', 'backImageUrl', 'image', 'sku', 'barcode', 'baseUnitQuickAddSizes'];
 
 // Helper to initialize local storage
 const getStoredProducts = () => {
@@ -75,7 +75,8 @@ const normalizeProductVariants = (item) => {
       mrp: mrp >= sellingPrice ? mrp : sellingPrice,
       stock: Number(variant.stock ?? item.stock ?? 10),
       sku: variant.sku || `SKU-${item.id}-${index}`,
-      barcode: variant.barcode || ''
+      barcode: variant.barcode || '',
+      badgeText: String(variant.badgeText || '')
     };
   });
 };

@@ -189,7 +189,10 @@ service cloud.firestore {
       allow create: if isAuthenticated(); // Customer app or staff
       allow update: if isStoreManager() ||
                        (isManualStaff() && resource.data.orderSource == 'manual' && request.resource.data.orderSource == 'manual') ||
-                       (isPackingStaff() && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['status', 'packedAt', 'packedBy', 'packingNotes'])) ||
+                       (isPackingStaff() && getUserRole() == 'packing_staff' &&
+                        resource.data.assignedPickerId == request.auth.uid &&
+                        resource.data.status == 'picking' && request.resource.data.status == 'picked' &&
+                        request.resource.data.diff(resource.data).affectedKeys().hasOnly(['status'])) ||
                        (isDeliveryAgent() && resource.data.deliveryAgentId == request.auth.uid && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['deliveryNotes']));
       allow delete: if isSuperAdmin() || (isManualStaff() && resource.data.orderSource == 'manual');
     }
@@ -209,8 +212,14 @@ service cloud.firestore {
     // DELIVERY & LOGISTICS
     // ==========================================================
     match /deliveryAgents/{agentId} {
-      allow read: if isDeliveryManager() || (isDeliveryAgent() && request.auth.uid == agentId);
-      allow write: if isDeliveryManager();
+      allow read: if isDeliveryManager() || isAccountsStaff() || (isDeliveryAgent() && request.auth.uid == agentId);
+      allow create, delete: if isDeliveryManager();
+      allow update: if isDeliveryManager() || (
+        isAccountsStaff() &&
+        request.resource.data.diff(resource.data).affectedKeys().hasOnly(['codDepositedToday', 'updatedAt']) &&
+        request.resource.data.get('codDepositedToday', 0) >= resource.data.get('codDepositedToday', 0) &&
+        request.resource.data.get('codDepositedToday', 0) <= resource.data.get('codCollectedToday', 0)
+      );
     }
 
     match /deliveryBatches/{batchId} {

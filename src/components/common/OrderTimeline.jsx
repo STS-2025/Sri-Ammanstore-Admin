@@ -20,6 +20,7 @@ export const OrderTimeline = ({ currentStatus = 'placed', history = [] }) => {
     confirmed: 1,
     picking: 2,
     packing: 2,
+    picked: 2,
     packed: 3,
     ready: 3,
     dispatched: 4,
@@ -54,28 +55,36 @@ export const OrderTimeline = ({ currentStatus = 'placed', history = [] }) => {
         />
 
         {ORDER_STAGES.map((stage, idx) => {
-          const isDone = idx <= activeIndex;
+          const isPickingInProgress = stage.key === 'picking' && currentStatus === 'picking';
+          const isDone = idx < activeIndex || (idx === activeIndex && !isPickingInProgress);
           const isCurrent = idx === activeIndex;
           const Icon = stage.icon;
           const historyEntry = history.find((h) => h.status === stage.key);
+          const stageLabel = stage.key === 'picking' && activeIndex >= 2 ? 'Picked' : stage.label;
 
           return (
             <div key={stage.key} className="flex flex-col items-center relative z-10">
               <div
                 className={`w-8 h-8 rounded-full flex items-center justify-center border-2 transition-colors ${
-                  isDone
+                  isPickingInProgress
+                    ? 'border-emerald-600 text-emerald-800'
+                    : isDone
                     ? 'bg-emerald-600 border-emerald-600 text-white shadow-sm'
                     : 'bg-white border-slate-300 text-slate-400'
                 } ${isCurrent ? 'ring-4 ring-emerald-100 ring-offset-1' : ''}`}
+                style={isPickingInProgress ? {
+                  background: 'linear-gradient(90deg, #059669 50%, #ffffff 50%)'
+                } : undefined}
+                aria-label={isPickingInProgress ? 'Picking in progress' : stageLabel}
               >
                 <Icon className="w-4 h-4" />
               </div>
               <span
                 className={`text-[11px] font-semibold mt-2 whitespace-nowrap ${
-                  isDone ? 'text-slate-900' : 'text-slate-400'
+                  isDone || isCurrent ? 'text-slate-900' : 'text-slate-400'
                 }`}
               >
-                {stage.label}
+                {stageLabel}
               </span>
               {historyEntry?.timestamp && (
                 <span className="text-[10px] text-slate-400 font-mono">

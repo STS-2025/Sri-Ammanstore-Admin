@@ -4,6 +4,7 @@ import {
   Search,
   Barcode,
   Package,
+  Store,
   Users,
   MapPin,
   Bell,
@@ -29,6 +30,7 @@ import { useNotification } from '../../context/NotificationContext';
 import { getAllProducts } from '../../firebase/productService';
 import { getAllOrders } from '../../firebase/orderService';
 import { getAllCustomers, getAllOnlineCustomers } from '../../firebase/customerService';
+import { useBusinessSettings } from '../../hooks/useBusinessSettings';
 
 const FontSizeControl = ({ value, onChange, className = '' }) => (
   <label className={`flex items-center gap-2 text-xs font-semibold text-slate-600 ${className}`}>
@@ -69,6 +71,7 @@ export const Header = ({
   const navigate = useNavigate();
   const location = useLocation();
   const notify = useNotification();
+  const businessSettings = useBusinessSettings();
   const isManualOrderPage = location.pathname === '/orders/create-manual-order';
   const currentUserName =
     userProfile?.displayName ||
@@ -307,6 +310,18 @@ export const Header = ({
         >
           <Menu className="w-5 h-5" />
         </button>
+
+        {isPackingStaff && (
+          <div className="flex min-w-0 flex-1 items-center gap-2.5" aria-label={`${businessSettings.storeName || 'Store'} — ${currentUserName}`}>
+            <span className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-emerald-100 text-emerald-800">
+              <Store className="h-4 w-4" />
+            </span>
+            <span className="min-w-0 leading-tight">
+              <span className="block truncate text-sm font-bold text-slate-900">{businessSettings.storeName || 'Sri Amman Store'}</span>
+              <span className="mt-0.5 block truncate text-[11px] font-medium text-slate-500">{currentUserName}</span>
+            </span>
+          </div>
+        )}
 
         {/* Inline global search */}
         <div className={`relative flex-1 max-w-xl min-w-0 ${isPackingStaff ? 'hidden' : ''}`} ref={searchRef}>

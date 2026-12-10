@@ -16,7 +16,9 @@ import {
   IndianRupee,
   Layers,
   Plus,
-  Trash2
+  Trash2,
+  ArrowRight,
+  LoaderCircle
 } from 'lucide-react';
 import { PageHeader } from '../../components/common/PageHeader';
 import { DataTable } from '../../components/table/DataTable';
@@ -26,11 +28,12 @@ import { PackingWorkstationModal } from '../../components/orders/PackingWorkstat
 import { PrintableDocumentsModal } from '../../components/orders/PrintableDocumentsModal';
 import { PermissionGuard } from '../../components/auth/PermissionGuard';
 import { PERMISSIONS } from '../../utils/permissions';
-import { getAllOrders, updateOrderStatus, deleteOrder, clearAllOrdersAndResetSequence } from '../../firebase/orderService';
+import { getAllOrders, subscribeToOrder, updateOrderStatus, deleteOrder, clearAllOrdersAndResetSequence } from '../../firebase/orderService';
 import { formatCurrency, formatDateTime } from '../../utils/formatters';
 import { useNotification } from '../../context/NotificationContext';
 import { usePermissions } from '../../hooks/usePermissions';
 import { ROLES } from '../../utils/roles';
+import { getActivePackingStaffProfiles } from '../../firebase/authService';
 import { PackingStaffOrdersPage } from './PackingStaffOrdersPage';
 
 export const OrdersPage = () => {
@@ -42,10 +45,14 @@ const AdminOrdersPage = () => {
   const [orders, setOrders] = useState([]);
   const [loading, setLoading] = useState(true);
   const [searchTerm, setSearchTerm] = useState('');
-  const [statusFilter, setStatusFilter] = useState('pending');
+  const [statusFilter, setStatusFilter] = useState('ALL');
   const [paymentFilter, setPaymentFilter] = useState('ALL');
   const [priorityFilter, setPriorityFilter] = useState('ALL');
   const [selectedOrderIds, setSelectedOrderIds] = useState([]);
+  const [bulkAdvanceOpen, setBulkAdvanceOpen] = useState(false);
+  const [bulkAdvancing, setBulkAdvancing] = useState(false);
+  const [bulkPickerOptions, setBulkPickerOptions] = useState([]);
+  const [bulkPickerId, setBulkPickerId] = useState('');
 
   // Modals
   const [detailModalOpen, setDetailModalOpen] = useState(false);
@@ -57,7 +64,8 @@ const AdminOrdersPage = () => {
   const [printTargetOrder, setPrintTargetOrder] = useState(null);
 
   const notify = useNotification();
-  const { currentUser } = usePermissions();
+  const { currentUser, userRole } = usePermissions();
+  const actionUser = currentUser ? { ...currentUser, role: userRole } : null;
 
   const loadData = async () => {
     setLoading(true);
@@ -75,6 +83,18 @@ const AdminOrdersPage = () => {
     loadData();
   }, []);
 
+  useEffect(() => {
+    if (!detailModalOpen || !selectedOrder?.id) return undefined;
+    return subscribeToOrder(
+      selectedOrder.id,
+      (updatedOrder) => {
+        setSelectedOrder(updatedOrder);
+        setOrders((current) => current.map((order) => order.id === updatedOrder.id ? updatedOrder : order));
+      },
+      (error) => console.warn('[OrdersPage] Live order detail update failed:', error)
+    );
+  }, [detailModalOpen, selectedOrder?.id]);
+
   const customerOrders = orders.filter((ord) => ord.orderSource !== 'manual');
   const statusCounts = customerOrders.reduce((counts, ord) => {
     counts[ord.status] = (counts[ord.status] || 0) + 1;
@@ -83,7 +103,8 @@ const AdminOrdersPage = () => {
 
   const filteredOrders = orders.filter((ord) => {
     if (ord.orderSource === 'manual') return false;
-    if (statusFilter !== 'ALL' && ord.status !== statusFilter) return false;
+    if (statusFilter === 'picking' && !['picking', 'picked'].includes(ord.status)) return false;
+    if (!['ALL', 'picking'].includes(statusFilter) && ord.status !== statusFilter) return false;
     if (paymentFilter !== 'ALL' && ord.paymentMethod !== paymentFilter) return false;
     if (priorityFilter !== 'ALL' && ord.priority !== priorityFilter) return false;
 
@@ -129,6 +150,86 @@ const AdminOrdersPage = () => {
   const handleOpenPacking = (ord) => {
     setPackingTargetOrder(ord);
     setPackingModalOpen(true);
+  };
+
+  const nextOrderStatus = {
+    pending: 'confirmed',
+    confirmed: 'picking',
+    picking: 'picked',
+    picked: 'packed',
+    packed: 'ready',
+    ready: 'out_for_delivery'
+  };
+  const selectedOrders = orders.filter((order) => selectedOrderIds.includes(order.id));
+  const selectedConfirmedOrders = selectedOrders.filter((order) => order.status === 'confirmed');
+  const bulkAdvanceableOrders = selectedOrders.filter((order) => nextOrderStatus[order.status]);
+
+  const handleOpenBulkAdvance = async () => {
+    if (!bulkAdvanceableOrders.length) {
+      notify.info('No Orders Can Advance', 'The selected orders are already at a final stage or need an individual delivery action.');
+      return;
+    }
+
+    if (selectedConfirmedOrders.length) {
+      try {
+        const pickers = await getActivePackingStaffProfiles();
+        if (!pickers.length) {
+          notify.error('No Picker Available', 'Add an active fulfillment staff member or administrator before advancing confirmed orders.');
+          return;
+        }
+        setBulkPickerOptions(pickers);
+        setBulkPickerId(pickers.some((picker) => picker.uid === currentUser?.uid)
+          ? currentUser.uid
+          : pickers[0].uid);
+      } catch (error) {
+        notify.error('Could Not Load Pickers', error.message);
+        return;
+      }
+    } else {
+      setBulkPickerOptions([]);
+      setBulkPickerId('');
+    }
+
+    setBulkAdvanceOpen(true);
+  };
+
+  const handleBulkAdvance = async () => {
+    const selectedPicker = bulkPickerOptions.find((picker) => picker.uid === bulkPickerId);
+    if (selectedConfirmedOrders.length && !selectedPicker) {
+      notify.error('Select a Picker', 'Choose an active fulfillment staff member or administrator for confirmed orders.');
+      return;
+    }
+
+    setBulkAdvancing(true);
+    const results = await Promise.allSettled(bulkAdvanceableOrders.map((order) => {
+      const nextStatus = nextOrderStatus[order.status];
+      return updateOrderStatus(
+        order.id,
+        nextStatus,
+        'Advanced to the next stage using the bulk order action.',
+        actionUser,
+        nextStatus === 'picking' ? selectedPicker : null
+      );
+    }));
+
+    const succeeded = results.filter((result) => result.status === 'fulfilled').length;
+    const failed = results.filter((result) => result.status === 'rejected');
+    const skipped = selectedOrders.length - bulkAdvanceableOrders.length;
+    setBulkAdvancing(false);
+    setBulkAdvanceOpen(false);
+    setSelectedOrderIds([]);
+    await loadData();
+
+    if (succeeded) {
+      notify.success('Orders Advanced', `${succeeded} order${succeeded === 1 ? '' : 's'} moved to the next stage.`);
+    }
+    if (failed.length || skipped) {
+      const firstFailure = failed[0]?.reason?.message;
+      notify.error('Some Orders Were Not Advanced', [
+        failed.length ? `${failed.length} update${failed.length === 1 ? '' : 's'} failed${firstFailure ? `: ${firstFailure}` : ''}` : '',
+        skipped ? `${skipped} selected order${skipped === 1 ? '' : 's'} need an individual action` : ''
+      ].filter(Boolean).join('. '));
+    }
   };
 
   const columns = [
@@ -229,17 +330,19 @@ const AdminOrdersPage = () => {
             <Eye className="w-3.5 h-3.5" />
           </button>
 
-          <PermissionGuard permission={PERMISSIONS.ORDERS_PACK}>
-            <button
-              onClick={() => handleOpenPacking(row)}
-              className="p-1.5 text-slate-600 hover:text-indigo-700 hover:bg-indigo-50 rounded-lg transition-colors"
-              title="Open Packing Station"
-            >
-              <PackageCheck className="w-3.5 h-3.5" />
-            </button>
-          </PermissionGuard>
+          {statusFilter === 'picking' && (
+            <PermissionGuard permission={PERMISSIONS.ORDERS_PACK}>
+              <button
+                onClick={() => handleOpenPacking(row)}
+                className="p-1.5 text-slate-600 hover:text-indigo-700 hover:bg-indigo-50 rounded-lg transition-colors"
+                title="Open Packing Station"
+              >
+                <PackageCheck className="w-3.5 h-3.5" />
+              </button>
+            </PermissionGuard>
+          )}
 
-          <PermissionGuard permission={PERMISSIONS.ORDERS_PRINT}>
+          {/* <PermissionGuard permission={PERMISSIONS.ORDERS_PRINT}>
             <button
               onClick={() => handleOpenPrint(row, 'invoice')}
               className="p-1.5 text-slate-600 hover:text-blue-700 hover:bg-blue-50 rounded-lg transition-colors"
@@ -247,7 +350,7 @@ const AdminOrdersPage = () => {
             >
               <Printer className="w-3.5 h-3.5" />
             </button>
-          </PermissionGuard>
+          </PermissionGuard> */}
 
           <button
             onClick={() => handleDeleteOrder(row.id)}
@@ -370,7 +473,11 @@ const AdminOrdersPage = () => {
                   ? 'bg-white/20 text-white'
                   : 'bg-green-900 text-white'
               }`}>
-                {tab.id === 'ALL' ? customerOrders.length : statusCounts[tab.id] || 0}
+                {tab.id === 'ALL'
+                  ? customerOrders.length
+                  : tab.id === 'picking'
+                    ? (statusCounts.picking || 0) + (statusCounts.picked || 0)
+                    : statusCounts[tab.id] || 0}
               </span>
             </button>
           ))}
@@ -394,19 +501,93 @@ const AdminOrdersPage = () => {
           setSelectedOrderIds(checked ? filteredOrders.map((o) => o.id) : []);
         }}
         bulkActions={
-          <button
-            onClick={() => {
-              const selectedObjects = orders.filter((o) => selectedOrderIds.includes(o.id));
-              setPrintTargetOrder(selectedObjects[0]);
-              setPrintDocType('invoice');
-              setPrintModalOpen(true);
-            }}
-            className="btn-primary text-xs py-1"
-          >
-            Batch Print Invoices ({selectedOrderIds.length})
-          </button>
+          <div className="flex flex-wrap items-center gap-2">
+            <PermissionGuard permission={PERMISSIONS.ORDERS_EDIT}>
+              <button
+                type="button"
+                onClick={handleOpenBulkAdvance}
+                className="btn-primary inline-flex items-center gap-1.5 text-xs py-1"
+              >
+                <ArrowRight className="h-3.5 w-3.5" />
+                Forward to Next Stage
+              </button>
+            </PermissionGuard>
+            <button
+              type="button"
+              onClick={() => {
+                const selectedObjects = orders.filter((o) => selectedOrderIds.includes(o.id));
+                setPrintTargetOrder(selectedObjects[0]);
+                setPrintDocType('invoice');
+                setPrintModalOpen(true);
+              }}
+              className="btn-secondary text-xs py-1"
+            >
+              Batch Print Invoices ({selectedOrderIds.length})
+            </button>
+          </div>
         }
       />
+
+      {bulkAdvanceOpen && (
+        <div className="fixed inset-0 z-[70] flex items-center justify-center bg-slate-900/50 p-4" role="dialog" aria-modal="true" aria-labelledby="bulk-advance-title">
+          <div className="w-full max-w-lg overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-2xl">
+            <div className="border-b border-slate-100 p-5">
+              <h2 id="bulk-advance-title" className="text-base font-bold text-slate-900">Forward selected orders</h2>
+              <p className="mt-1 text-xs text-slate-500">Each order moves one stage based on its current status. Orders requiring a customer delivery confirmation are left for the delivery workflow.</p>
+            </div>
+            <div className="max-h-[55vh] space-y-2 overflow-y-auto p-5">
+              {bulkAdvanceableOrders.map((order) => (
+                <div key={order.id} className="flex items-center justify-between gap-3 rounded-lg border border-slate-200 px-3 py-2 text-xs">
+                  <span className="min-w-0 truncate font-mono font-bold text-slate-800">{order.orderNumber}</span>
+                  <span className="flex shrink-0 items-center gap-2">
+                    <StatusBadge status={order.status} size="xs" />
+                    <ArrowRight className="h-3.5 w-3.5 text-slate-400" />
+                    <StatusBadge status={nextOrderStatus[order.status]} size="xs" />
+                  </span>
+                </div>
+              ))}
+              {selectedConfirmedOrders.length > 0 && (
+                <label className="block space-y-1.5 pt-3 text-xs font-semibold text-slate-700">
+                  Picker for confirmed orders ({selectedConfirmedOrders.length})
+                  <select
+                    value={bulkPickerId}
+                    onChange={(event) => setBulkPickerId(event.target.value)}
+                    className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2.5 text-sm font-normal text-slate-900 outline-none focus:border-indigo-500 focus:ring-2 focus:ring-indigo-100"
+                  >
+                    {bulkPickerOptions.map((picker) => (
+                      <option key={picker.uid} value={picker.uid}>
+                        {picker.displayName || picker.email}{picker.role === 'super_admin' ? ' (Admin)' : picker.role === 'store_manager' ? ' (Store Manager)' : ''}
+                      </option>
+                    ))}
+                  </select>
+                </label>
+              )}
+              {selectedOrders.length > bulkAdvanceableOrders.length && (
+                <p className="pt-2 text-[11px] text-amber-700">
+                  {selectedOrders.length - bulkAdvanceableOrders.length} selected order(s) at later or final stages will not be changed.
+                </p>
+              )}
+            </div>
+            <div className="flex justify-end gap-2 border-t border-slate-100 bg-slate-50 p-4">
+              <button
+                type="button"
+                disabled={bulkAdvancing}
+                onClick={() => setBulkAdvanceOpen(false)}
+                className="btn-secondary"
+              >Cancel</button>
+              <button
+                type="button"
+                disabled={bulkAdvancing || !bulkAdvanceableOrders.length}
+                onClick={handleBulkAdvance}
+                className="btn-primary"
+              >
+                {bulkAdvancing ? <LoaderCircle className="h-4 w-4 animate-spin" /> : <ArrowRight className="h-4 w-4" />}
+                {bulkAdvancing ? 'Forwarding…' : `Forward ${bulkAdvanceableOrders.length} order${bulkAdvanceableOrders.length === 1 ? '' : 's'}`}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
 
       {/* Order Detail Modal */}
       <OrderDetailModal

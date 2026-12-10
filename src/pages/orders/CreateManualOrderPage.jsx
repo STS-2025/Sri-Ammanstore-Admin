@@ -1351,7 +1351,7 @@ export const CreateManualOrderPage = () => {
 
   return (
     <div
-      className="-mt-4 pb-2 space-y-4 font-sans text-slate-900 sm:-mt-6 lg:-mt-8 lg:flex lg:h-[calc(100dvh-5.5rem)] lg:flex-col lg:overflow-hidden manual-order-page"
+      className="-mt-4 space-y-1 font-sans text-slate-900 sm:-mt-4 lg:-mt-6 lg:flex lg:h-[calc(100dvh-5.5rem)] lg:flex-col lg:overflow-hidden manual-order-page"
       data-font-size={manualOrderFontSize}
     >
       <style>{`
@@ -1385,10 +1385,10 @@ export const CreateManualOrderPage = () => {
         .manual-order-page[data-font-size="extra-large"] .billing-summary-panel .flex.justify-between { flex-wrap: wrap; row-gap: .5rem; }
       `}</style>
       {/* Top Header & Fast Action Bar */}
-      <div className="flex flex-wrap items-center justify-between gap-2 p-2.5 text-white border shadow-xl bg-slate-900 rounded-b-xl border-slate-800 sm:p-3">
-        <div className="flex items-center gap-2.5">
-          <div className="flex items-center justify-center w-10 h-10 text-white border shadow-lg rounded-2xl bg-emerald-600 border-emerald-400/40">
-            <ShoppingCart className="w-5 h-5" />
+      <div className="flex flex-wrap items-center justify-between gap-2 text-white border shadow-xl bg-slate-900 rounded-b-xl border-slate-800 sm:p-1">
+        <div className="flex items-center gap-1">
+          <div className="flex items-center justify-center w-7 h-7 text-white border shadow-lg rounded-2xl bg-emerald-600 border-emerald-400/40">
+            <ShoppingCart className="w-4 h-4" />
           </div>
           <div className="leading-none">
             <h1 className="flex items-center gap-2 text-base font-black tracking-tight text-white">
@@ -1456,7 +1456,7 @@ export const CreateManualOrderPage = () => {
 
       {/* Scanner Mode Input Dialog Overlay */}
       {scannerMode && (
-        <form onSubmit={handleScanSubmit} className="flex flex-col items-stretch justify-between gap-3 p-4 border shadow-lg bg-amber-500 text-slate-950 rounded-2xl border-amber-600 animate-in fade-in sm:flex-row sm:items-center">
+        <form onSubmit={handleScanSubmit} className="flex flex-col items-stretch justify-between gap-3 p-2 border shadow-lg bg-amber-500 text-slate-950 rounded-2xl border-amber-600 animate-in fade-in sm:flex-row sm:items-center">
           <div className="flex flex-col items-stretch gap-2 sm:flex-row sm:items-center">
             <BarcodeIcon className="w-6 h-6 animate-bounce text-slate-950" />
             <div>
@@ -1493,7 +1493,7 @@ export const CreateManualOrderPage = () => {
         {/* LEFT COLUMN: Customer Selection & Product Search & Cart */}
         <div className="space-y-3 lg:flex lg:min-h-0 lg:flex-col lg:overflow-hidden">
           {/* Customer Selection Card */}
-          <div className="relative p-4 bg-white border shadow-xs rounded-2xl border-slate-200">
+          <div className="relative p-2 bg-white border shadow-xs rounded-2xl border-slate-200">
             {selectedCustomer ? (
               <div className="flex flex-wrap items-center justify-between gap-4">
                 <div className="flex items-center gap-3">
@@ -1900,8 +1900,8 @@ export const CreateManualOrderPage = () => {
 
         {/* RIGHT COLUMN: Billing Summary & Payment Panel */}
         <div className="lg:h-full lg:overflow-hidden">
-          <div className="flex flex-col h-full p-4 space-y-3 bg-white border shadow-lg rounded-2xl border-slate-200 lg:space-y-2 billing-summary-panel">
-            <h2 className="flex items-center justify-between gap-2 pb-3 text-sm font-extrabold tracking-wider uppercase border-b text-slate-900 border-slate-100">
+          <div className="flex flex-col h-full p-2 space-y-3 bg-white border shadow-lg rounded-2xl border-slate-200 lg:space-y-2 billing-summary-panel">
+            <h2 className="flex items-center justify-between gap-2 pb-1 text-sm font-extrabold tracking-wider uppercase border-b text-slate-900 border-slate-100">
               <span className="flex items-center gap-2">
                 <IndianRupee className="w-4 h-4 text-emerald-600" />
                 <span>Billing Summary</span>
@@ -1937,14 +1937,14 @@ export const CreateManualOrderPage = () => {
                 </div>
               )}
 
-              <div className="flex items-center justify-between pt-2 text-base font-black border-t border-slate-200 text-slate-900">
+              <div className="flex items-center justify-between pt-1 text-base font-black border-t border-slate-200 text-emerald-700">
                 <span>BILL TOTAL</span>
                 <span className="font-mono text-xl text-emerald-700">{formatCurrency(totalBillAmount)}</span>
               </div>
             </div>
 
             {/* Customer Balance and Payment Amount */}
-            <div className="p-3 space-y-2.5 text-sm border bg-amber-50/70 border-amber-200 rounded-xl">
+            <div className="p-1 space-y-1 pt-0 text-sm border bg-amber-50/70 border-amber-200 rounded-xl">
               <div className="flex items-center justify-between font-bold text-amber-900">
                 <span className="text-sm">{customerOutstanding > 0 ? 'Previous Balance:' : customerAdvance > 0 ? 'Advance Amount:' : 'Previous Balance:'}</span>
                 <span className="font-mono text-lg">{formatCurrency(customerOutstanding > 0 ? customerOutstanding : customerAdvance > 0 ? customerAdvance : customerOutstanding)}</span>
@@ -1996,7 +1996,7 @@ export const CreateManualOrderPage = () => {
             </div>
 
             {/* Payment Method Selector */}
-            <div className="space-y-3">
+            <div className="space-y-1">
               <label className="block text-xs font-extrabold tracking-wider uppercase text-slate-500">
                 Select Payment Mode
               </label>

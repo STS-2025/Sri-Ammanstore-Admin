@@ -53,6 +53,7 @@ export const ProductFormModal = ({
   const [units, setUnits] = useState(DEFAULT_UNITS);
   const [isCustomSizeOpen, setIsCustomSizeOpen] = useState(false);
   const [customSize, setCustomSize] = useState('');
+  const [merchandisingVariantId, setMerchandisingVariantId] = useState('var-temp-1');
 
   useEffect(() => {
     let isMounted = true;
@@ -140,7 +141,6 @@ export const ProductFormModal = ({
     baseUnitId: 'unit-gram',
     baseUnitName: 'Gram',
     baseUnitSymbol: 'g',
-    baseUnitQuickAddSizes: [100, 250, 500],
     variants: [
       {
         id: 'var-temp-1',
@@ -155,7 +155,8 @@ export const ProductFormModal = ({
         stock: 40,
         safetyStock: 15,
         batchNumber: 'B-2026-01',
-        expiryDate: '2027-12-31'
+        expiryDate: '2027-12-31',
+        badgeText: ''
       }
     ]
   });
@@ -196,7 +197,8 @@ export const ProductFormModal = ({
           stock: isNaN(Number(item.stock ?? initialData?.stock)) ? 10 : Number(item.stock ?? initialData?.stock),
           safetyStock: isNaN(Number(item.safetyStock)) ? 15 : Number(item.safetyStock),
           batchNumber: String(item.batchNumber || 'B-2026-01'),
-          expiryDate: String(item.expiryDate || '2027-12-31')
+          expiryDate: String(item.expiryDate || '2027-12-31'),
+          badgeText: String(item.badgeText || '')
         };
       });
       const variantUnit = parsedVariants[0]?.unit;
@@ -243,15 +245,17 @@ export const ProductFormModal = ({
         baseUnitId: selectedUnit?.id || initialData.baseUnitId || 'unit-gram',
         baseUnitName: selectedUnit?.name || initialData.baseUnitName || 'Gram',
         baseUnitSymbol: selectedUnit?.symbol || initialData.baseUnitSymbol || variantUnit || 'g',
-        baseUnitQuickAddSizes: selectedUnit?.quickAddSizes || initialData.baseUnitQuickAddSizes || [100, 250, 500],
         variants: parsedVariants
       });
+      setMerchandisingVariantId(parsedVariants[0]?.id || '');
     } else {
       const defaultUnit = units.find((unit) => unit.id === 'unit-gram' && unit.isActive) ||
         units.find((unit) => unit.isActive) ||
         units[0] ||
         DEFAULT_UNITS[0];
       const defaultSize = Number(defaultUnit.quickAddSizes?.[0] || 500);
+      const defaultVariantId = `var-${Date.now()}`;
+      setMerchandisingVariantId(defaultVariantId);
       setFormData({
         name: '',
         tamilName: '',
@@ -285,10 +289,9 @@ export const ProductFormModal = ({
         baseUnitId: defaultUnit.id,
         baseUnitName: defaultUnit.name,
         baseUnitSymbol: defaultUnit.symbol,
-        baseUnitQuickAddSizes: defaultUnit.quickAddSizes,
         variants: [
           {
-            id: `var-${Date.now()}`,
+            id: defaultVariantId,
             name: `${defaultSize} ${defaultUnit.symbol} Pack`,
             weight: defaultSize,
             unit: defaultUnit.symbol,
@@ -300,7 +303,8 @@ export const ProductFormModal = ({
             stock: 40,
             safetyStock: 15,
             batchNumber: 'B-2026-01',
-            expiryDate: '2027-12-31'
+            expiryDate: '2027-12-31',
+            badgeText: ''
           }
         ]
       });
@@ -384,7 +388,6 @@ export const ProductFormModal = ({
         baseUnitId: selectedUnit.id,
         baseUnitName: selectedUnit.name,
         baseUnitSymbol: selectedUnit.symbol,
-        baseUnitQuickAddSizes: selectedUnit.quickAddSizes || [],
         variants
       };
     });
@@ -444,9 +447,13 @@ export const ProductFormModal = ({
   // Remove variant
   const handleRemoveVariant = (index) => {
     if (formData.variants.length <= 1) return;
+    const remainingVariants = formData.variants.filter((_, i) => i !== index);
+    if (formData.variants[index]?.id === merchandisingVariantId) {
+      setMerchandisingVariantId(remainingVariants[0]?.id || '');
+    }
     setFormData((prev) => ({
       ...prev,
-      variants: prev.variants.filter((_, i) => i !== index)
+      variants: remainingVariants
     }));
   };
 
@@ -500,7 +507,7 @@ export const ProductFormModal = ({
   const selectedUnit = units.find((unit) => unit.id === formData.baseUnitId);
   const quickAddSizes = selectedUnit?.quickAddSizes?.length
     ? selectedUnit.quickAddSizes
-    : formData.baseUnitQuickAddSizes || [];
+    : DEFAULT_UNITS.find((unit) => unit.symbol === formData.baseUnitSymbol)?.quickAddSizes || [];
   const quickAddSymbol = selectedUnit?.symbol || formData.baseUnitSymbol || 'g';
 
   // Pricing calculations for first variant
@@ -1384,6 +1391,45 @@ export const ProductFormModal = ({
                   />
                   <span>Special Offer</span>
                 </label>
+              </div>
+            </div>
+
+            <div className="p-4 bg-emerald-50/60 border border-emerald-200 rounded-xl space-y-3">
+              <div>
+                <span className="input-label mb-1">Variant Shopping Badge</span>
+                <p className="text-[11px] text-slate-500">
+                  Add a short label such as “Smarter Choice” or “Best Choice” to one pack size. Shoppers will see it on that variant.
+                </p>
+              </div>
+              <div>
+                <label htmlFor="merchandising-variant" className="input-label">Product Variant</label>
+                <select
+                  id="merchandising-variant"
+                  value={merchandisingVariantId}
+                  onChange={(event) => setMerchandisingVariantId(event.target.value)}
+                  className="input-text text-xs"
+                >
+                  {safeVariants.map((variant, index) => (
+                    <option key={variant.id || index} value={variant.id}>
+                      {variant.name || `Variant ${index + 1}`}
+                    </option>
+                  ))}
+                </select>
+              </div>
+              <div>
+                <label htmlFor="variant-badge-text" className="input-label">Badge Text</label>
+                <input
+                  id="variant-badge-text"
+                  type="text"
+                  value={safeVariants.find((variant) => variant.id === merchandisingVariantId)?.badgeText || ''}
+                  onChange={(event) => {
+                    const variantIndex = safeVariants.findIndex((variant) => variant.id === merchandisingVariantId);
+                    if (variantIndex !== -1) handleVariantChange(variantIndex, 'badgeText', event.target.value);
+                  }}
+                  placeholder="e.g. Smarter Choice"
+                  disabled={safeVariants.length === 0}
+                  className="input-text text-xs"
+                />
               </div>
             </div>
           </div>

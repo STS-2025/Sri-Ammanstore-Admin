@@ -1,22 +1,30 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { Check, CheckCircle2, ClipboardList, RefreshCw } from 'lucide-react';
+import { ArrowLeft, Check, CheckCircle2, ClipboardList, RefreshCw } from 'lucide-react';
 import { PageHeader } from '../../components/common/PageHeader';
-import { getOrdersAssignedToPicker, updateItemPickStatus, updateOrderStatus } from '../../firebase/orderService';
+import { getOrdersAssignedToPicker, markAssignedOrderPicked } from '../../firebase/orderService';
 import { formatDateTime } from '../../utils/formatters';
 import { useNotification } from '../../context/NotificationContext';
-import { usePermissions } from '../../hooks/usePermissions';
+import { useAuth } from '../../hooks/useAuth';
+
+const getPreviouslyPickedIds = (order) => new Set(
+  (order?.items || [])
+    .filter((item) => ['picked', 'packed'].includes(item.pickStatus))
+    .map((item) => String(item.id))
+);
 
 export const PackingStaffOrdersPage = () => {
   const [orders, setOrders] = useState([]);
   const [selectedOrderId, setSelectedOrderId] = useState(null);
+  const [draftPickedItems, setDraftPickedItems] = useState({});
   const [loading, setLoading] = useState(true);
-  const [savingItemId, setSavingItemId] = useState(null);
   const [completing, setCompleting] = useState(false);
   const notify = useNotification();
   const notifyRef = useRef(notify);
   notifyRef.current = notify;
-  const { currentUser, userRole } = usePermissions();
-  const actionUser = currentUser ? { ...currentUser, role: userRole } : null;
+  const { currentUser, userProfile, userRole } = useAuth();
+  const staffName = userProfile?.displayName || userProfile?.name || userProfile?.fullName ||
+    currentUser?.displayName || currentUser?.email?.split('@')[0] || 'Fulfillment Staff';
+  const actionUser = currentUser ? { ...currentUser, displayName: staffName, role: userRole } : null;
 
   const loadOrders = useCallback(async () => {
     if (!currentUser?.uid) {
@@ -29,9 +37,7 @@ export const PackingStaffOrdersPage = () => {
       const assignedOrders = await getOrdersAssignedToPicker(currentUser.uid);
       setOrders(assignedOrders);
       setSelectedOrderId((currentId) =>
-        assignedOrders.some((order) => order.id === currentId)
-          ? currentId
-          : assignedOrders[0]?.id || null
+        assignedOrders.some((order) => order.id === currentId) ? currentId : null
       );
     } catch (error) {
       notifyRef.current.error('Failed to load assigned orders', error.message);
@@ -48,41 +54,39 @@ export const PackingStaffOrdersPage = () => {
     () => orders.find((order) => order.id === selectedOrderId) || null,
     [orders, selectedOrderId]
   );
+
+  const getPickedIdsForOrder = (order) =>
+    order.status === 'picked'
+      ? new Set(order.items.map((item) => String(item.id)))
+      : draftPickedItems[order.id] || getPreviouslyPickedIds(order);
+  const selectedPickedIds = selectedOrder ? getPickedIdsForOrder(selectedOrder) : new Set();
   const allItemsPicked = Boolean(
-    selectedOrder?.items?.length &&
-    selectedOrder.items.every((item) => ['picked', 'packed'].includes(item.pickStatus))
+    selectedOrder?.items?.length && selectedOrder.items.every((item) => selectedPickedIds.has(String(item.id)))
   );
 
-  const handlePickToggle = async (order, item, checked) => {
-    setSavingItemId(item.id);
-    try {
-      const updated = await updateItemPickStatus(
-        order.id,
-        item.id,
-        checked ? 'picked' : 'pending',
-        actionUser
-      );
-      setOrders((current) => current.map((entry) => entry.id === updated.id ? updated : entry));
-    } catch (error) {
-      notify.error('Could not update picked item', error.message);
-    } finally {
-      setSavingItemId(null);
-    }
+  const handlePickToggle = (order, item) => {
+    if (order.status === 'picked' || order.pickingCompletedAt) return;
+    setDraftPickedItems((current) => {
+      const pickedIds = new Set(current[order.id] || getPreviouslyPickedIds(order));
+      const itemId = String(item.id);
+      if (pickedIds.has(itemId)) pickedIds.delete(itemId);
+      else pickedIds.add(itemId);
+      return { ...current, [order.id]: pickedIds };
+    });
   };
 
   const handleCompletePicking = async () => {
-    if (!selectedOrder || !allItemsPicked) return;
+    if (!selectedOrder || !allItemsPicked || selectedOrder.status === 'picked' || completing) return;
     setCompleting(true);
     try {
-      const updated = await updateOrderStatus(
+      const updated = await markAssignedOrderPicked(
         selectedOrder.id,
-        'packed',
-        'Picking completed by assigned fulfillment staff',
+        Array.from(selectedPickedIds),
         actionUser
       );
-      setOrders((current) => current.filter((order) => order.id !== updated.id));
-      setSelectedOrderId((currentId) => currentId === updated.id ? null : currentId);
-      notify.success('Picking completed', `${updated.orderNumber} is now packed and ready for dispatch.`);
+      setOrders((current) => current.map((order) => order.id === updated.id ? updated : order));
+      setSelectedOrderId(null);
+      notify.success('Picking completed', `${updated.orderNumber} is now marked Picked for admin review.`);
     } catch (error) {
       notify.error('Could not complete picking', error.message);
     } finally {
@@ -91,22 +95,122 @@ export const PackingStaffOrdersPage = () => {
   };
 
   return (
-    <div className="space-y-6">
-      <PageHeader
-        title="My Picking Orders"
-        subtitle="Orders assigned to you. Mark each item as picked, then complete the order."
-        actions={(
-          <button onClick={loadOrders} className="btn-secondary text-xs" disabled={loading}>
-            <RefreshCw className={`h-4 w-4 ${loading ? 'animate-spin' : ''}`} />
-            <span>Refresh</span>
-          </button>
+    <div className="space-y-2">
+      <div className='flex'>
+        {!selectedOrder && (
+          <h1 className='font-extrabold text-xl'>My Picking Orders<p className='font-normal text-[12px]'>Select one order to view its product list</p></h1>
         )}
-      />
+        {selectedOrder && (
+          <button
+              type="button"
+              onClick={() => setSelectedOrderId(null)}
+              className="mb-4 inline-flex min-h-10 items-center gap-2 rounded-lg px-2 text-sm font-semibold text-indigo-700 hover:bg-indigo-50"
+            >
+              <ArrowLeft className="h-4 w-4" />
+              All orders
+        </button>
+        )}
+        <button onClick={loadOrders} className="btn-secondary min-h-6 text-xs ml-auto" disabled={loading}>
+          <RefreshCw className={`h-4 w-4 ${loading ? 'animate-spin' : ''}`} />
+          <span>Refresh</span>
+        </button>
+       </div>
+
 
       {loading ? (
         <div className="rounded-xl border border-slate-200 bg-white p-8 text-center text-sm text-slate-500">
           Loading your assigned orders...
         </div>
+      ) : selectedOrder ? (
+        <section className="mx-auto max-w-2xl overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-subtle">
+          <div className="border-b border-slate-100 p-4 sm:p-5">
+
+            <div className="flex items-start justify-between gap-3">
+              <div className="min-w-0">
+                <h2 className="font-mono text-lg font-extrabold text-slate-900">{selectedOrder.orderNumber}</h2>
+                <p className="mt-1 text-sm font-semibold text-slate-700">{selectedOrder.customerName}</p>
+              </div>
+              {selectedOrder.status === 'picked' || selectedOrder.pickingCompletedAt ? (
+                <span className="shrink-0 rounded-full bg-emerald-100 px-3 py-1 text-xs font-bold text-emerald-800">Picked</span>
+              ) : (
+                <span className="shrink-0 rounded-full bg-amber-50 px-3 py-1 text-xs font-bold text-amber-700">In progress</span>
+              )}
+            </div>
+            <div className="mt-3 space-y-1 text-xs text-slate-600">
+              <p>{selectedOrder.customerPhone || 'No phone number'}</p>
+              <p>{selectedOrder.deliverySlot || selectedOrder.delivery?.slot || 'Delivery slot not specified'}</p>
+              <p className="break-words">
+                {[selectedOrder.deliveryAddress?.addressLine, selectedOrder.deliveryAddress?.locality, selectedOrder.deliveryAddress?.pincode]
+                  .filter(Boolean).join(', ') || 'Delivery address not provided'}
+              </p>
+            </div>
+          </div>
+
+          <div className="p-4 sm:p-5">
+            <div className="mb-3 flex items-center justify-between gap-3">
+              <h3 className="text-sm font-bold text-slate-900">Products in this order</h3>
+              <span className="shrink-0 text-xs font-semibold text-slate-500">
+                {selectedPickedIds.size} / {selectedOrder.items.length} checked
+              </span>
+            </div>
+            <ul className="divide-y divide-slate-100 overflow-hidden rounded-xl border border-slate-200">
+              {selectedOrder.items.map((item) => {
+                const isPicked = selectedPickedIds.has(String(item.id));
+                return (
+                  <li key={item.id}>
+                    <button
+                      type="button"
+                      onClick={() => handlePickToggle(selectedOrder, item)}
+                      disabled={selectedOrder.status === 'picked' || Boolean(selectedOrder.pickingCompletedAt)}
+                      aria-pressed={isPicked}
+                      className="flex min-h-[68px] w-full items-center gap-3 p-3 text-left transition-colors hover:bg-slate-50 active:bg-slate-100 disabled:cursor-default"
+                    >
+                      <span className={`flex h-6 w-6 shrink-0 items-center justify-center rounded-md border-2 ${
+                        isPicked ? 'border-emerald-600 bg-emerald-600 text-white' : 'border-slate-300 bg-white text-transparent'
+                      }`}>
+                        <Check className="h-4 w-4" />
+                      </span>
+                      <span className="min-w-0 flex-1">
+                        <span className={`block text-sm font-semibold ${isPicked ? 'text-emerald-800' : 'text-slate-900'}`}>
+                          {item.productName}
+                        </span>
+                        {item.variantName && <span className="mt-0.5 block text-xs text-slate-500">{item.variantName}</span>}
+                      </span>
+                      <span className="shrink-0 text-right">
+                        <span className="block text-sm font-bold text-slate-800">Qty: {item.quantity}</span>
+                        <span className={`mt-0.5 block text-[10px] font-bold uppercase ${isPicked ? 'text-emerald-700' : 'text-slate-400'}`}>
+                          {isPicked ? 'Checked' : 'Tap to check'}
+                        </span>
+                      </span>
+                    </button>
+                  </li>
+                );
+              })}
+            </ul>
+
+            {selectedOrder.status === 'picked' || selectedOrder.pickingCompletedAt ? (
+              <div className="mt-4 flex items-start gap-2 rounded-xl border border-emerald-200 bg-emerald-50 p-3 text-xs text-emerald-800">
+                <CheckCircle2 className="mt-0.5 h-4 w-4 shrink-0" />
+                <span>Picking is complete. The order status is Picked and ready for admin review.</span>
+              </div>
+            ) : (
+              <>
+                <button
+                  type="button"
+                  onClick={handleCompletePicking}
+                  disabled={!allItemsPicked || completing}
+                  className="mt-4 inline-flex min-h-12 w-full items-center justify-center gap-2 rounded-xl bg-emerald-700 px-4 py-3 text-sm font-bold text-white transition-colors hover:bg-emerald-800 disabled:cursor-not-allowed disabled:bg-slate-300"
+                >
+                  <CheckCircle2 className="h-4 w-4" />
+                  {completing ? 'Saving completed pick...' : 'Complete Picking'}
+                </button>
+                {!allItemsPicked && (
+                  <p className="mt-2 text-center text-[11px] text-slate-500">Check every product before completing this order.</p>
+                )}
+              </>
+            )}
+          </div>
+        </section>
       ) : orders.length === 0 ? (
         <div className="rounded-xl border border-slate-200 bg-white p-10 text-center shadow-subtle">
           <ClipboardList className="mx-auto h-9 w-9 text-slate-300" />
@@ -114,122 +218,39 @@ export const PackingStaffOrdersPage = () => {
           <p className="mt-1 text-xs text-slate-500">New picking assignments will appear here.</p>
         </div>
       ) : (
-        <div className="grid gap-5 xl:grid-cols-[minmax(250px,0.8fr)_minmax(0,2fr)]">
-          <section className="space-y-2" aria-label="Assigned orders">
-            <h2 className="px-1 text-xs font-bold uppercase tracking-wide text-slate-500">
-              Assigned orders ({orders.length})
-            </h2>
-            {orders.map((order) => (
+        <section className="mx-auto max-w-2xl space-y-3" aria-label="Assigned orders">
+          {orders.map((order) => {
+            const pickedCount = getPickedIdsForOrder(order).size;
+            const isComplete = order.status === 'picked' || Boolean(order.pickingCompletedAt);
+            return (
               <button
                 key={order.id}
                 type="button"
                 onClick={() => setSelectedOrderId(order.id)}
-                className={`w-full rounded-xl border p-4 text-left transition-colors ${
-                  selectedOrderId === order.id
-                    ? 'border-indigo-300 bg-indigo-50 shadow-sm'
-                    : 'border-slate-200 bg-white hover:border-indigo-200'
-                }`}
+                className="w-full rounded-2xl border border-slate-200 bg-white p-4 text-left shadow-sm transition-colors hover:border-indigo-300 hover:bg-indigo-50/40 active:bg-indigo-50"
               >
-                <span className="flex items-center justify-between gap-2">
-                  <span className="font-mono text-sm font-bold text-slate-900">{order.orderNumber}</span>
-                  <span className="rounded-full bg-amber-50 px-2 py-0.5 text-[10px] font-bold text-amber-700">Picking</span>
+                <span className="flex items-start justify-between gap-3">
+                  <span className="min-w-0">
+                    <span className="block truncate font-mono text-base font-extrabold text-slate-900">{order.orderNumber}</span>
+                    <span className="mt-1 block truncate text-sm font-semibold text-slate-700">{order.customerName}</span>
+                  </span>
+                  <span className={`shrink-0 rounded-full px-2.5 py-1 text-[10px] font-bold ${
+                    isComplete ? 'bg-emerald-100 text-emerald-800' : 'bg-amber-50 text-amber-700'
+                  }`}>
+                    {isComplete ? 'Picking complete' : 'Picking'}
+                  </span>
                 </span>
-                <span className="mt-2 block text-xs font-semibold text-slate-700">{order.customerName}</span>
-                <span className="mt-1 block text-[11px] text-slate-500">{formatDateTime(order.createdAt)}</span>
-                <span className="mt-1 block truncate text-[11px] text-slate-500">
+                <span className="mt-2 block truncate text-xs text-slate-500">
                   {order.deliveryAddress?.locality || order.deliveryAddress?.addressLine || 'Delivery details unavailable'}
                 </span>
+                <span className="mt-3 flex items-center justify-between gap-2 border-t border-slate-100 pt-2 text-[11px] text-slate-500">
+                  <span>{order.items.length} products · {pickedCount} checked</span>
+                  <span>{formatDateTime(order.createdAt)}</span>
+                </span>
               </button>
-            ))}
-          </section>
-
-          {selectedOrder && (
-            <section className="overflow-hidden rounded-xl border border-slate-200 bg-white shadow-subtle">
-              <div className="border-b border-slate-100 p-5">
-                <div className="flex flex-wrap items-start justify-between gap-3">
-                  <div>
-                    <p className="text-[10px] font-bold uppercase tracking-wide text-indigo-600">Order details</p>
-                    <h2 className="mt-1 font-mono text-lg font-extrabold text-slate-900">{selectedOrder.orderNumber}</h2>
-                    <p className="mt-1 text-sm font-semibold text-slate-700">{selectedOrder.customerName}</p>
-                  </div>
-                  <span className="rounded-full bg-amber-50 px-3 py-1 text-xs font-bold text-amber-700">Picking in progress</span>
-                </div>
-                <div className="mt-4 grid gap-3 text-xs sm:grid-cols-2">
-                  <div>
-                    <p className="font-semibold text-slate-500">Phone</p>
-                    <p className="mt-0.5 text-slate-800">{selectedOrder.customerPhone || 'Not provided'}</p>
-                  </div>
-                  <div>
-                    <p className="font-semibold text-slate-500">Delivery slot</p>
-                    <p className="mt-0.5 text-slate-800">{selectedOrder.deliverySlot || selectedOrder.delivery?.slot || 'Not specified'}</p>
-                  </div>
-                  <div className="sm:col-span-2">
-                    <p className="font-semibold text-slate-500">Delivery address</p>
-                    <p className="mt-0.5 text-slate-800">
-                      {[
-                        selectedOrder.deliveryAddress?.addressLine,
-                        selectedOrder.deliveryAddress?.locality,
-                        selectedOrder.deliveryAddress?.pincode
-                      ].filter(Boolean).join(', ') || 'Not provided'}
-                    </p>
-                  </div>
-                </div>
-              </div>
-
-              <div className="p-5">
-                <div className="mb-3 flex items-center justify-between">
-                  <h3 className="text-sm font-bold text-slate-900">Items to pick</h3>
-                  <span className="text-[11px] text-slate-500">
-                    {selectedOrder.items.filter((item) => ['picked', 'packed'].includes(item.pickStatus)).length} / {selectedOrder.items.length} picked
-                  </span>
-                </div>
-                <ul className="divide-y divide-slate-100 rounded-xl border border-slate-200">
-                  {selectedOrder.items.map((item) => {
-                    const isPicked = ['picked', 'packed'].includes(item.pickStatus);
-                    const isUnavailable = ['replaced', 'unavailable'].includes(item.pickStatus);
-                    return (
-                      <li key={item.id} className="flex items-center gap-3 p-3 sm:p-4">
-                        <input
-                          type="checkbox"
-                          checked={isPicked}
-                          disabled={Boolean(savingItemId) || isUnavailable}
-                          onChange={(event) => handlePickToggle(selectedOrder, item, event.target.checked)}
-                          aria-label={`Mark ${item.productName} picked`}
-                          className="h-5 w-5 shrink-0 rounded border-slate-300 text-emerald-600 focus:ring-emerald-500 disabled:opacity-50"
-                        />
-                        <span className="min-w-0 flex-1">
-                          <span className={`block text-sm font-semibold ${isPicked ? 'text-slate-400 line-through' : 'text-slate-900'}`}>
-                            {item.productName}
-                          </span>
-                          {item.variantName && <span className="mt-0.5 block text-xs text-slate-500">{item.variantName}</span>}
-                        </span>
-                        <span className="shrink-0 text-right">
-                          <span className="block text-sm font-bold text-slate-800">Qty: {item.quantity}</span>
-                          <span className={`mt-0.5 block text-[10px] font-bold uppercase ${isPicked ? 'text-emerald-700' : isUnavailable ? 'text-rose-600' : 'text-slate-400'}`}>
-                            {isPicked ? <><Check className="mr-1 inline h-3 w-3" />Picked</> : isUnavailable ? item.pickStatus : 'Pending'}
-                          </span>
-                        </span>
-                      </li>
-                    );
-                  })}
-                </ul>
-
-                <button
-                  type="button"
-                  onClick={handleCompletePicking}
-                  disabled={!allItemsPicked || completing || Boolean(savingItemId)}
-                  className="mt-5 inline-flex w-full items-center justify-center gap-2 rounded-xl bg-emerald-700 px-4 py-3 text-sm font-bold text-white transition-colors hover:bg-emerald-800 disabled:cursor-not-allowed disabled:bg-slate-300"
-                >
-                  <CheckCircle2 className="h-4 w-4" />
-                  {completing ? 'Completing...' : 'Complete Picking'}
-                </button>
-                {!allItemsPicked && (
-                  <p className="mt-2 text-center text-[11px] text-slate-500">Mark every item as picked to complete this order.</p>
-                )}
-              </div>
-            </section>
-          )}
-        </div>
+            );
+          })}
+        </section>
       )}
     </div>
   );

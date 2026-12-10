@@ -212,16 +212,17 @@ export const getAllStaffProfiles = async () => {
 };
 
 export const getActivePackingStaffProfiles = async () => {
+  const eligibleRoles = [ROLES.PACKING_STAFF, ROLES.STORE_MANAGER, ROLES.SUPER_ADMIN];
   if (!isFirebaseConfigured) {
     return Object.values(DEMO_USERS).filter((profile) =>
-      profile.role === ROLES.PACKING_STAFF && profile.status === 'active'
+      eligibleRoles.includes(profile.role) && profile.status === 'active'
     );
   }
 
   const snapshot = await getDocs(collection(db, COLLECTIONS.USERS));
   return snapshot.docs
     .map((staffDoc) => ({ ...staffDoc.data(), uid: staffDoc.id }))
-    .filter((profile) => profile.role === ROLES.PACKING_STAFF && profile.status === 'active')
+    .filter((profile) => eligibleRoles.includes(profile.role) && profile.status === 'active')
     .sort((a, b) => (a.displayName || '').localeCompare(b.displayName || ''));
 };
 

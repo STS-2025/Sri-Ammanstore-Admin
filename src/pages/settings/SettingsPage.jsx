@@ -16,7 +16,11 @@ import { isFirebaseConfigured, db } from '../../firebase/config';
 import { COLLECTIONS } from '../../firebase/collections';
 import { doc, getDoc, serverTimestamp, setDoc } from 'firebase/firestore';
 import { createProductExcelTemplate } from '../../utils/productExcel';
-import { notifyBusinessSettingsUpdated } from '../../firebase/businessSettingsService';
+import {
+  DEFAULT_STORE_LOCATION,
+  normalizeBusinessSettings,
+  notifyBusinessSettingsUpdated
+} from '../../firebase/businessSettingsService';
 
 const SETTINGS_LOCAL_KEY = 'grocery_admin_business_settings_v5';
 
@@ -28,11 +32,7 @@ export const SettingsPage = () => {
       const stored = localStorage.getItem(SETTINGS_LOCAL_KEY);
       if (stored) {
         const savedSettings = JSON.parse(stored);
-        return {
-          ...savedSettings,
-          storeLatitude: savedSettings.storeLatitude ?? '11.017',
-          storeLongitude: savedSettings.storeLongitude ?? '76.966'
-        };
+        return normalizeBusinessSettings(savedSettings);
       }
     } catch (e) {}
 
@@ -42,9 +42,9 @@ export const SettingsPage = () => {
       legalEntity: 'Sri Amman Grocery Retailers LLP',
       storePhone: '+91 98401 22334',
       storeEmail: 'support@sriammanstore.com',
-      storeAddress: '142, Cross Cut Road, Gandhipuram, Coimbatore - 641012, Tamil Nadu',
-      storeLatitude: '11.017',
-      storeLongitude: '76.966',
+      storeAddress: DEFAULT_STORE_LOCATION.storeAddress,
+      storeLatitude: String(DEFAULT_STORE_LOCATION.storeLatitude),
+      storeLongitude: String(DEFAULT_STORE_LOCATION.storeLongitude),
       gstin: '33AAAAA0000A1Z5',
       fssaiLicense: '12423002000456',
       upiId: '',
@@ -98,9 +98,10 @@ export const SettingsPage = () => {
         const settingsSnapshot = await getDoc(doc(db, COLLECTIONS.BUSINESS_SETTINGS, 'businessSettings'));
         if (!cancelled && settingsSnapshot.exists()) {
           const cloudSettings = settingsSnapshot.data();
-          setSettings((currentSettings) => ({ ...currentSettings, ...cloudSettings }));
+          const mergedSettings = normalizeBusinessSettings({ ...settings, ...cloudSettings });
+          setSettings(mergedSettings);
           const localSettings = JSON.parse(localStorage.getItem(SETTINGS_LOCAL_KEY) || '{}');
-          localStorage.setItem(SETTINGS_LOCAL_KEY, JSON.stringify({ ...localSettings, ...cloudSettings }));
+          localStorage.setItem(SETTINGS_LOCAL_KEY, JSON.stringify({ ...localSettings, ...mergedSettings }));
         }
       } catch (error) {
         console.warn('[SettingsPage] Could not load cloud settings:', error);
@@ -121,14 +122,15 @@ export const SettingsPage = () => {
 
   const handleConfirmSave = async ({ reason }) => {
     try {
-      localStorage.setItem(SETTINGS_LOCAL_KEY, JSON.stringify(settings));
+      const normalizedSettings = normalizeBusinessSettings(settings);
+      localStorage.setItem(SETTINGS_LOCAL_KEY, JSON.stringify(normalizedSettings));
       if (isFirebaseConfigured) {
         await setDoc(doc(db, COLLECTIONS.BUSINESS_SETTINGS, 'businessSettings'), {
-          ...settings,
+          ...normalizedSettings,
           updatedAt: serverTimestamp()
         }, { merge: true });
       }
-      notifyBusinessSettingsUpdated(settings);
+      notifyBusinessSettingsUpdated(normalizedSettings);
 
       await logActivity(
         currentUser || { id: 'admin', name: 'Super Admin' },

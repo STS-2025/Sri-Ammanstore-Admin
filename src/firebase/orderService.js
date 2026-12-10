@@ -1,4 +1,4 @@
-import { collection, doc, getDocs, getDoc, setDoc, updateDoc, addDoc, serverTimestamp, query, where } from 'firebase/firestore';
+import { collection, doc, getDocs, getDoc, onSnapshot, setDoc, updateDoc, addDoc, serverTimestamp, query, where } from 'firebase/firestore';
 import { db, isFirebaseConfigured } from './config';
 import { COLLECTIONS } from './collections';
 import { INITIAL_ORDERS, INITIAL_RETURNS } from '../data/customerAndOrderSeedData';
@@ -282,7 +282,7 @@ export const getOrdersAssignedToPicker = async (pickerId) => {
   if (!pickerId) return [];
   const matchesPicker = (order) =>
     order.assignedPickerId === pickerId &&
-    order.status === 'picking' &&
+    ['picking', 'picked'].includes(order.status) &&
     order.orderSource !== 'manual';
 
   if (!isFirebaseConfigured) {
@@ -295,11 +295,69 @@ export const getOrdersAssignedToPicker = async (pickerId) => {
     const snap = await getDocs(assignedQuery);
     return snap.docs
       .map((orderDoc) => normalizeOrder({ ...orderDoc.data(), id: orderDoc.id }))
-      .filter((order) => order.status === 'picking' && order.orderSource !== 'manual')
+      .filter((order) => ['picking', 'picked'].includes(order.status) && order.orderSource !== 'manual')
       .sort((a, b) => new Date(b.createdAt) - new Date(a.createdAt));
   } catch (error) {
     return getStoredOrders().filter(matchesPicker);
   }
+};
+
+/** Change only the order-level status after the assigned picker completes the local checklist. */
+export const markAssignedOrderPicked = async (orderId, pickedItemIds, user) => {
+  let order;
+  if (isFirebaseConfigured) {
+    const snapshot = await getDoc(doc(db, COLLECTIONS.ORDERS, orderId));
+    if (!snapshot.exists()) throw new Error(`Order ${orderId} not found`);
+    order = normalizeOrder({ ...snapshot.data(), id: snapshot.id });
+  } else {
+    order = getStoredOrders().find((entry) => entry.id === orderId || entry.orderNumber === orderId);
+  }
+  if (!order) throw new Error(`Order ${orderId} not found`);
+  if (order.status !== 'picking' || order.assignedPickerId !== user?.uid) {
+    throw new Error('You can only complete an order assigned to you.');
+  }
+
+  const itemIds = order.items.map((item, index) => String(item.id || `item-${index}`));
+  const checkedItemIds = new Set(pickedItemIds.map(String));
+  if (!itemIds.length || checkedItemIds.size !== itemIds.length || itemIds.some((id) => !checkedItemIds.has(id))) {
+    throw new Error('Check every product in this order before completing picking.');
+  }
+
+  if (isFirebaseConfigured) {
+    await updateDoc(doc(db, COLLECTIONS.ORDERS, order.id), { status: 'picked' });
+    try {
+      await addDoc(collection(db, COLLECTIONS.ORDER_STATUS_HISTORY), {
+        orderId: order.id,
+        oldStatus: 'picking',
+        newStatus: 'picked',
+        reason: 'Assigned fulfillment staff completed the picking checklist.',
+        actor: user?.displayName || user?.email || 'Fulfillment Staff',
+        timestamp: serverTimestamp()
+      });
+    } catch (error) {
+      console.warn('[Firestore] Could not write picking status history:', error);
+    }
+  }
+
+  const updatedOrder = { ...order, status: 'picked' };
+  const storedOrders = getStoredOrders();
+  const orderIndex = storedOrders.findIndex((entry) => entry.id === order.id || entry.orderNumber === order.orderNumber);
+  if (orderIndex >= 0) storedOrders[orderIndex] = updatedOrder;
+  else storedOrders.unshift(updatedOrder);
+  saveStoredOrders(storedOrders);
+  await logActivity({
+    userId: user?.uid,
+    userEmail: user?.email,
+    userRole: user?.role,
+    action: 'ORDER_PICKING_COMPLETED',
+    module: 'Orders',
+    targetId: order.id,
+    targetType: 'order',
+    reason: `Picking completed for ${order.orderNumber}`,
+    previousState: { status: 'picking' },
+    newState: { status: 'picked' }
+  });
+  return updatedOrder;
 };
 
 /**
@@ -310,14 +368,25 @@ export const getOrderById = async (id) => {
   return orders.find((o) => o.id === id || o.orderNumber === id) || null;
 };
 
+export const subscribeToOrder = (orderId, onOrderUpdated, onError) => {
+  if (!isFirebaseConfigured || !orderId) return () => {};
+  return onSnapshot(
+    doc(db, COLLECTIONS.ORDERS, orderId),
+    (snapshot) => {
+      if (snapshot.exists()) onOrderUpdated(normalizeOrder({ ...snapshot.data(), id: snapshot.id }));
+    },
+    onError
+  );
+};
+
 /**
  * Transition Order Status and record immutable Timeline & History
  */
 export const updateOrderStatus = async (orderId, newStatus, reason = '', user, assignedPicker = null) => {
   if (newStatus === 'picking' && (
-    !assignedPicker?.uid || assignedPicker.role !== 'packing_staff' || assignedPicker.status !== 'active'
+    !assignedPicker?.uid || !['packing_staff', 'store_manager', 'super_admin'].includes(assignedPicker.role) || assignedPicker.status !== 'active'
   )) {
-    throw new Error('Assign an active Packing & Fulfillment staff member before starting picking.');
+    throw new Error('Assign active Packing & Fulfillment staff or an administrator before starting picking.');
   }
 
   let order;
@@ -348,6 +417,7 @@ export const updateOrderStatus = async (orderId, newStatus, reason = '', user, a
   const STATUS_LABELS = {
     confirmed: 'Order Confirmed by Store',
     picking: 'Picking In Progress',
+    picked: 'Order Picked by Fulfillment Staff',
     packed: 'Order Packed & Label Printed',
     ready: 'Ready at Dispatch Bay',
     out_for_delivery: 'Out for Delivery with Fleet Rider',

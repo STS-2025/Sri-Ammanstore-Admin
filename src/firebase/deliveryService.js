@@ -1,4 +1,4 @@
-import { collection, doc, getDocs, getDoc, query, where, limit, setDoc, updateDoc, addDoc, deleteDoc, serverTimestamp, writeBatch, increment } from 'firebase/firestore';
+import { collection, doc, getDocs, getDoc, query, where, limit, setDoc, updateDoc, addDoc, deleteDoc, serverTimestamp, writeBatch, increment, runTransaction } from 'firebase/firestore';
 import { db, functions, isFirebaseConfigured } from './config';
 import { COLLECTIONS } from './collections';
 import { INITIAL_DELIVERY_AGENTS, INITIAL_DELIVERY_BATCHES } from '../data/deliveryAndMarketingSeedData';
@@ -604,49 +604,91 @@ export const updateStopDeliveryStatus = async (batchId, orderId, { status, failu
  * Accounts Staff: Reconcile COD cash deposit from delivery agent
  */
 export const reconcileAgentCodDeposit = async (agentId, depositAmount, paymentMode = 'Cash', referenceNote = '', user) => {
-  const agents = getStoredAgents();
-  const agIndex = agents.findIndex(a => a.id === agentId);
-  if (agIndex === -1) throw new Error('Agent not found');
+  const amount = Number(depositAmount);
+  if (!agentId) throw new Error('Select a delivery agent before reconciling COD.');
+  if (!Number.isFinite(amount) || amount <= 0) throw new Error('Enter a valid deposit amount greater than zero.');
 
-  const agent = agents[agIndex];
-  const pendingBefore = Math.max(0, (agent.codCollectedToday || 0) - (agent.codDepositedToday || 0));
-
-  agent.codDepositedToday = (agent.codDepositedToday || 0) + Number(depositAmount);
-  saveStoredAgents(agents);
-
-  const reconciliationRecord = {
-    id: `cod-rec-${Date.now().toString().slice(-4)}`,
-    agentId,
-    agentName: agent.name,
-    amount: Number(depositAmount),
-    paymentMode,
-    referenceNote,
-    reconciledBy: user?.name || 'Accounts Staff',
-    reconciledAt: new Date().toISOString(),
-    status: 'settled'
-  };
-
-  try {
-    const rawRecs = localStorage.getItem(COD_STORAGE_KEY) || '[]';
-    const recs = JSON.parse(rawRecs);
-    recs.unshift(reconciliationRecord);
-    localStorage.setItem(COD_STORAGE_KEY, JSON.stringify(recs));
-  } catch (e) {
-    console.error('Error saving COD record locally', e);
-  }
+  let agent;
+  let reconciliationRecord;
 
   if (isFirebaseConfigured) {
-    try {
-      await addDoc(collection(db, COLLECTIONS.COD_COLLECTIONS), {
-        ...reconciliationRecord,
-        createdAt: serverTimestamp()
-      });
-      await updateDoc(doc(db, COLLECTIONS.DELIVERY_AGENTS, agentId), {
+    const agentRef = doc(db, COLLECTIONS.DELIVERY_AGENTS, agentId);
+    const reconciliationRef = doc(collection(db, COLLECTIONS.COD_COLLECTIONS));
+
+    await runTransaction(db, async (transaction) => {
+      const agentSnapshot = await transaction.get(agentRef);
+      if (!agentSnapshot.exists()) throw new Error('Delivery agent not found in Firestore. Refresh the page and try again.');
+
+      const storedAgent = normalizeDeliveryAgent({ id: agentSnapshot.id, ...agentSnapshot.data() });
+      const collected = Number(storedAgent.codCollectedToday) || 0;
+      const deposited = Number(storedAgent.codDepositedToday) || 0;
+      const pendingBefore = Math.max(0, collected - deposited);
+      if (amount > pendingBefore) throw new Error(`Deposit exceeds pending COD of ₹${pendingBefore.toFixed(2)}.`);
+
+      agent = { ...storedAgent, codDepositedToday: deposited + amount };
+      reconciliationRecord = {
+        id: reconciliationRef.id,
+        agentId,
+        agentName: agent.name,
+        amount,
+        paymentMode,
+        referenceNote,
+        reconciledBy: user?.name || 'Accounts Staff',
+        reconciledAt: new Date().toISOString(),
+        status: 'settled'
+      };
+
+      transaction.update(agentRef, {
         codDepositedToday: agent.codDepositedToday,
         updatedAt: serverTimestamp()
       });
-    } catch (err) {
-      console.warn('Firestore COD reconcile failed:', err);
+      transaction.set(reconciliationRef, {
+        ...reconciliationRecord,
+        createdAt: serverTimestamp()
+      });
+    });
+
+    try {
+      const agents = getStoredAgents().filter((stored) => stored.id !== agentId);
+      agents.unshift(agent);
+      saveStoredAgents(agents);
+      const recs = JSON.parse(localStorage.getItem(COD_STORAGE_KEY) || '[]');
+      recs.unshift(reconciliationRecord);
+      localStorage.setItem(COD_STORAGE_KEY, JSON.stringify(recs));
+    } catch (e) {
+      console.warn('Could not update local COD cache:', e);
+    }
+  } else {
+    const agents = getStoredAgents();
+    const agIndex = agents.findIndex((stored) => stored.id === agentId);
+    if (agIndex === -1) throw new Error('Agent not found');
+
+    agent = normalizeDeliveryAgent(agents[agIndex]);
+    const collected = Number(agent.codCollectedToday) || 0;
+    const deposited = Number(agent.codDepositedToday) || 0;
+    const pendingBefore = Math.max(0, collected - deposited);
+    if (amount > pendingBefore) throw new Error(`Deposit exceeds pending COD of ₹${pendingBefore.toFixed(2)}.`);
+
+    agent = { ...agent, codDepositedToday: deposited + amount };
+    agents[agIndex] = agent;
+    saveStoredAgents(agents);
+    reconciliationRecord = {
+      id: `cod-rec-${Date.now()}`,
+      agentId,
+      agentName: agent.name,
+      amount,
+      paymentMode,
+      referenceNote,
+      reconciledBy: user?.name || 'Accounts Staff',
+      reconciledAt: new Date().toISOString(),
+      status: 'settled'
+    };
+    try {
+      const recs = JSON.parse(localStorage.getItem(COD_STORAGE_KEY) || '[]');
+      recs.unshift(reconciliationRecord);
+      localStorage.setItem(COD_STORAGE_KEY, JSON.stringify(recs));
+    } catch (e) {
+      console.error('Error saving COD record locally', e);
     }
   }
 
@@ -655,8 +697,8 @@ export const reconcileAgentCodDeposit = async (agentId, depositAmount, paymentMo
     'financials.cod_settlement',
     COLLECTIONS.COD_COLLECTIONS,
     reconciliationRecord.id,
-    `Settled ₹${depositAmount} COD cash collected by ${agent.name}. Remaining pending: ₹${Math.max(0, agent.codCollectedToday - agent.codDepositedToday)}`,
-    { agentId, depositAmount, paymentMode, referenceNote }
+    `Settled ₹${amount} COD cash collected by ${agent.name}. Remaining pending: ₹${Math.max(0, (Number(agent.codCollectedToday) || 0) - (Number(agent.codDepositedToday) || 0))}`,
+    { agentId, depositAmount: amount, paymentMode, referenceNote }
   );
 
   return { agent, record: reconciliationRecord };

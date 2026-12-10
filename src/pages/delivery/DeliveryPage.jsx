@@ -673,7 +673,7 @@ export const DeliveryPage = () => {
                         </div>
                         <div className="flex justify-between">
                           <span className="text-slate-500">Est. Distance & Time:</span>
-                          <span className="font-semibold text-slate-800">~{batch.estimatedDistanceKm} km ({batch.estimatedMinutes}m)</span>
+                          <span className="font-semibold text-slate-800">~{batch.estimatedDistance} km ({batch.estimatedMinutes}m)</span>
                         </div>
                       </div>
 
