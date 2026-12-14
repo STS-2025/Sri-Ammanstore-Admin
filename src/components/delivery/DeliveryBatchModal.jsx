@@ -114,13 +114,47 @@ const getOrderWeight = (order, products) => {
 const createDeliveryStop = (order, orderWeight) => {
   const customerPhone = getOrderPhone(order);
   const paymentMethod = String(order.paymentMethod || order.paymentMode || order.paymentType || 'COD').toUpperCase();
+  const address = order.deliveryAddress || order.shippingAddress || order.address || {};
+  const addressLine = address.addressLine ||
+    address.fullAddress ||
+    address.address ||
+    [
+      address.flatNo,
+      address.houseNo,
+      address.houseNumber,
+      address.doorNo,
+      address.street,
+      address.addressLine1,
+      address.addressLine2
+    ].filter(Boolean).join(', ');
+  const locality = address.locality || address.area || '';
+  const city = address.city || '';
+  const district = address.district || '';
+  const state = address.state || '';
+  const pincode = address.pincode || address.pinCode || address.zipCode || '';
+  const fullAddress = [...new Set([
+    addressLine,
+    address.landmark,
+    locality,
+    city,
+    district,
+    state,
+    pincode
+  ].filter(Boolean).map((part) => String(part).trim()))].join(', ');
+
   return {
     orderId: order.id,
     customerName: order.customerName,
     phone: customerPhone,
     phoneComplete: Boolean(customerPhone),
-    address: order.deliveryAddress?.addressLine || order.deliveryAddress?.street || '',
-    locality: order.deliveryAddress?.locality || order.deliveryAddress?.city || order.deliveryAddress?.district || '',
+    address: fullAddress,
+    fullAddress,
+    locality: locality || city || district,
+    landmark: address.landmark || '',
+    city,
+    district,
+    state,
+    pincode,
     paymentMethod,
     codAmount: paymentMethod === 'COD' ? getOrderAmount(order) : 0,
     weightKg: orderWeight.weightKg,

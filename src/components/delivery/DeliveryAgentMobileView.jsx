@@ -3,11 +3,39 @@ import { createPortal } from 'react-dom';
 import { 
   Truck, Phone, Navigation, CheckCircle2, XCircle, AlertTriangle, 
   Camera, KeyRound, IndianRupee, MapPin, Clock, ArrowLeft, RefreshCw,
-  FileCheck, ThumbsUp, ShieldCheck, Maximize2, X
+  FileCheck, ThumbsUp, ShieldCheck, X
 } from 'lucide-react';
 import { useBusinessSettings } from '../../hooks/useBusinessSettings';
 import { prepareDeliveryOtpChallenge, verifyDeliveryOtp, markDeliveryStopReached, markDeliveryStopFailed } from '../../firebase/deliveryService';
 import { cancelDeliveryPhoneOtp, confirmDeliveryPhoneOtp, sendDeliveryPhoneOtp } from '../../firebase/deliveryPhoneAuthService';
+
+const getFullDeliveryAddress = (stop = {}) => {
+  if (stop.fullAddress) return stop.fullAddress;
+
+  const addressLine = stop.address ||
+    [
+      stop.flatNo,
+      stop.houseNo,
+      stop.houseNumber,
+      stop.doorNo,
+      stop.street,
+      stop.addressLine1,
+      stop.addressLine2
+    ].filter(Boolean).join(', ');
+
+  return [...new Set([
+    addressLine,
+    stop.landmark,
+    stop.locality,
+    stop.area,
+    stop.city,
+    stop.district,
+    stop.state,
+    stop.pincode,
+    stop.pinCode,
+    stop.zipCode
+  ].filter(Boolean).map((part) => String(part).trim()))].join(', ');
+};
 
 export const DeliveryAgentMobileView = ({ 
   agent, 
@@ -348,13 +376,40 @@ export const DeliveryAgentMobileView = ({
                   </div>
 
                   {/* Address */}
-                  <div className="mt-2.5 text-xs text-slate-600 flex items-start gap-1.5 bg-slate-50 p-2.5 rounded-xl">
-                    <MapPin className="w-4 h-4 text-slate-400 shrink-0 mt-0.5" />
-                    <div>
-                      <p className="font-medium text-slate-800">{stop.address}</p>
-                      {stop.locality && <p className="text-[11px] text-slate-500">{stop.locality}</p>}
-                    </div>
-                  </div>
+                  {(() => {
+                    const fullAddress = getFullDeliveryAddress(stop);
+
+                    return (
+                      <div className="mt-2.5 grid grid-cols-[minmax(0,1fr)_auto] items-center gap-2 rounded-xl bg-slate-50 p-2.5">
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setMapStopId(stop.orderId);
+                            setFullscreenMapStopId(stop.orderId);
+                          }}
+                          className="flex min-w-0 items-center gap-2 text-left text-xs text-slate-600"
+                          aria-label={`Open directions to ${fullAddress}`}
+                        >
+                          <MapPin className="h-4 w-4 shrink-0 text-blue-600" />
+                          <span className="min-w-0 flex-1">
+                            <span className="block break-words [overflow-wrap:anywhere] font-medium leading-5 text-slate-800">
+                              {fullAddress || 'Address not provided'}
+                            </span>
+                          </span>
+                        </button>
+                        {stop.phone && (
+                          <a
+                            href={`tel:${stop.phone}`}
+                            className="flex h-11 w-[72px] shrink-0 items-center justify-center gap-1.5 rounded-xl bg-emerald-600 px-2 text-xs font-bold text-white"
+                            aria-label={`Call ${stop.customerName}`}
+                          >
+                            <Phone className="h-4 w-4" />
+                            Call
+                          </a>
+                        )}
+                      </div>
+                    );
+                  })()}
 
                   {/* Status Banner if Finalized */}
                   {isDelivered && (
@@ -382,98 +437,31 @@ export const DeliveryAgentMobileView = ({
                   {/* Action Buttons for Pending / Reached */}
                   {!isDelivered && !isFailed && (
                     <div className="mt-3 space-y-2">
-                      {/* Navigation & Call Row */}
-                      <div className={`grid ${mapStopId === stop.orderId ? 'grid-cols-1' : 'grid-cols-2'} gap-2`}>
-                        {mapStopId !== stop.orderId && (
-                          <a
-                            href={`tel:${stop.phone}`}
-                            className="flex items-center justify-center gap-2 py-2.5 px-3 bg-slate-100 hover:bg-slate-200 text-slate-800 rounded-xl font-bold text-xs transition-colors"
-                          >
-                            <Phone className="w-4 h-4 text-emerald-600" />
-                            Call Customer
-                          </a>
-                        )}
-                        <button
-                          type="button"
-                          onClick={() => setMapStopId(mapStopId === stop.orderId ? null : stop.orderId)}
-                          aria-expanded={mapStopId === stop.orderId}
-                          className="flex items-center justify-center gap-2 py-2.5 px-3 bg-blue-50 hover:bg-blue-100 text-blue-700 rounded-xl font-bold text-xs transition-colors"
-                        >
-                          <Navigation className="w-4 h-4 text-blue-600" />
-                          {mapStopId === stop.orderId ? 'Hide Map' : 'GPS Directions'}
-                        </button>
-                      </div>
-
-                      {mapStopId === stop.orderId && fullscreenMapStopId !== stop.orderId && (() => {
-                        const destination = [stop.address, stop.locality].filter(Boolean).join(', ');
-                        const origin = agentLocation
-                          ? `${agentLocation.latitude},${agentLocation.longitude}`
-                          : '';
-                        const mapUrl = origin
-                          ? `https://maps.google.com/maps?saddr=${encodeURIComponent(origin)}&daddr=${encodeURIComponent(destination)}&output=embed`
-                          : `https://maps.google.com/maps?q=${encodeURIComponent(destination)}&output=embed`;
-
-                        return (
-                          <div className="relative z-10 mt-3 flex flex-col overflow-hidden rounded-xl border border-blue-200 bg-white">
-                            <div className="flex items-center justify-between gap-2 px-3 py-2 bg-blue-50 text-[11px]">
-                              <span className="font-semibold text-blue-900 truncate">Live route to {stop.customerName}</span>
-                              {agentLocation && (
-                                <span className="flex shrink-0 items-center gap-1 text-emerald-700 font-bold">
-                                  <span className="w-1.5 h-1.5 rounded-full bg-emerald-500 animate-pulse" />
-                                  LIVE
-                                </span>
-                              )}
-                            </div>
-                            <div className="relative h-[55vh] min-h-[280px] max-h-[520px] w-full">
-                              <iframe
-                                key={`${stop.orderId}-${origin || 'destination'}`}
-                                title={`Live route to ${stop.customerName}`}
-                                src={mapUrl}
-                                className="w-full h-full border-0"
-                                loading="lazy"
-                                referrerPolicy="no-referrer-when-downgrade"
-                                allow="geolocation"
-                              />
-                              <button
-                                type="button"
-                                onClick={() => setFullscreenMapStopId(stop.orderId)}
-                                className="absolute top-3 right-3 z-10 flex items-center gap-1.5 rounded-lg bg-white/95 px-3 py-2 text-xs font-bold text-slate-800 shadow-lg border border-slate-200"
-                                aria-label="Show map full screen"
-                              >
-                                <Maximize2 className="w-4 h-4" /> Full screen
-                              </button>
-                            </div>
-                            {locationError && (
-                              <p className="px-3 py-2 text-[11px] text-amber-800 bg-amber-50" role="status">
-                                {locationError}
-                              </p>
-                            )}
-                          </div>
-                        );
-                      })()}
-
-                      <div className="grid grid-cols-1 gap-2">
-                        {mapStopId === stop.orderId && (
-                          <a
-                            href={`tel:${stop.phone}`}
-                            className="flex min-h-11 items-center justify-center gap-2 rounded-xl bg-slate-900 px-3 py-2.5 text-xs font-bold text-white"
-                          >
-                            <Phone className="h-4 w-4 text-emerald-400" />
-                            Call Customer
-                          </a>
-                        )}
-
+                      <div className="grid grid-cols-2 gap-2">
                         {!isReached ? (
-                          <button
-                            type="button"
-                            onClick={() => handleMarkReached(stop)}
-                            className="flex min-h-11 w-full items-center justify-center gap-2 rounded-xl bg-slate-900 px-4 py-3 text-xs font-bold text-white shadow-md"
-                          >
-                            <MapPin className="h-4 w-4 shrink-0 text-cyan-400" />
-                            Mark Reached
-                          </button>
+                          <>
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setMapStopId(stop.orderId);
+                                setFullscreenMapStopId(stop.orderId);
+                              }}
+                              className="flex min-h-11 items-center justify-center gap-2 rounded-xl bg-blue-50 px-3 py-2.5 text-xs font-bold text-blue-700"
+                            >
+                              <Navigation className="h-4 w-4 text-blue-600" />
+                              Direction
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => handleMarkReached(stop)}
+                              className="flex min-h-11 items-center justify-center gap-2 rounded-xl bg-slate-900 px-3 py-2.5 text-xs font-bold text-white shadow-md"
+                            >
+                              <MapPin className="h-4 w-4 shrink-0 text-cyan-400" />
+                              Reached
+                            </button>
+                          </>
                         ) : (
-                          <div className="grid w-full grid-cols-2 gap-2">
+                          <div className="col-span-2 grid w-full grid-cols-2 gap-2">
                             <button
                               type="button"
                               onClick={() => handleOpenDeliverModal(stop)}
@@ -710,7 +698,7 @@ export const DeliveryAgentMobileView = ({
       )}
     </div>
     {fullscreenStop && createPortal((() => {
-      const destination = [fullscreenStop.address, fullscreenStop.locality].filter(Boolean).join(', ');
+      const destination = getFullDeliveryAddress(fullscreenStop);
       const origin = agentLocation
         ? `${agentLocation.latitude},${agentLocation.longitude}`
         : '';
