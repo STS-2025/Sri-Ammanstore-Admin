@@ -708,7 +708,9 @@ export const DeliveryAgentMobileView = ({
         : '';
       const navigationStarted = navigationStartedStopId === fullscreenStop.orderId;
       const mapUrl = origin
-        ? `https://maps.google.com/maps?saddr=${encodeURIComponent(origin)}&daddr=${encodeURIComponent(destination)}&dirflg=d&output=embed${navigationStarted ? '&nav=1' : ''}`
+        ? navigationStarted
+          ? `https://maps.google.com/maps?saddr=${encodeURIComponent(origin)}&daddr=${encodeURIComponent(destination)}&dirflg=d&output=embed&nav=1`
+          : `https://maps.google.com/maps?q=${encodeURIComponent(destination)}&output=embed`
         : `https://maps.google.com/maps?q=${encodeURIComponent(destination)}&output=embed`;
       const isReached = fullscreenStop.status === 'reached';
 
@@ -738,7 +740,7 @@ export const DeliveryAgentMobileView = ({
 
           <div className="relative min-h-0 flex-1 bg-slate-100">
             <iframe
-              key={`fullscreen-${fullscreenStop.orderId}-${origin || 'destination'}`}
+              key={`fullscreen-${fullscreenStop.orderId}-${navigationStarted ? 'navigation' : 'destination'}-${origin || 'destination'}`}
               title={`Live route to ${fullscreenStop.customerName}`}
               src={mapUrl}
               className="h-full w-full border-0"
@@ -749,7 +751,7 @@ export const DeliveryAgentMobileView = ({
             <div className="pointer-events-none absolute left-3 top-3 rounded-lg bg-white/95 px-3 py-2 text-[11px] font-bold text-slate-800 shadow-md">
               {navigationStarted ? (
                 <span className="flex items-center gap-1.5 text-blue-700">
-                  <Navigation className="h-3.5 w-3.5" /> Navigation started
+                  <Navigation className="h-3.5 w-3.5" /> Live navigation
                 </span>
               ) : agentLocation ? (
                 <span className="flex items-center gap-1.5 text-emerald-700">
@@ -770,13 +772,14 @@ export const DeliveryAgentMobileView = ({
             <div className="grid grid-cols-3 gap-2">
               <button
                 type="button"
-                onClick={() => setNavigationStartedStopId(fullscreenStop.orderId)}
-                disabled={navigationStarted}
+                onClick={() => setNavigationStartedStopId(
+                  navigationStarted ? null : fullscreenStop.orderId
+                )}
                 className="relative flex min-h-12 overflow-hidden items-center justify-center gap-1.5 rounded-xl bg-emerald-600 px-2 py-3 text-xs font-bold text-white shadow-md disabled:bg-emerald-500"
               >
                 {navigationStarted ? (
                   <>
-                    <span className="delivery-started-text">Started</span>
+                    <span className="delivery-started-text">Stop</span>
                     <Bike className="delivery-bike-started h-5 w-5" />
                   </>
                 ) : (
