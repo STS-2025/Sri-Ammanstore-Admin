@@ -99,6 +99,43 @@
   }
 }
 
+@keyframes delivery-bike-start {
+  0% {
+    opacity: 0;
+    transform: translateX(-28px) rotate(-8deg);
+  }
+  25% {
+    opacity: 1;
+  }
+  75% {
+    opacity: 1;
+    transform: translateX(24px) rotate(4deg);
+  }
+  100% {
+    opacity: 1;
+    transform: translateX(18px) rotate(0deg);
+  }
+}
+
+.delivery-bike-started {
+  animation: delivery-bike-start 900ms cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+@keyframes delivery-started-text {
+  0%, 45% {
+    opacity: 0;
+    transform: translateX(-8px);
+  }
+  100% {
+    opacity: 1;
+    transform: translateX(0);
+  }
+}
+
+.delivery-started-text {
+  animation: delivery-started-text 900ms ease-out both;
+}
+
 .dispatching-order-row {
   animation: dispatch-order-row-away 1.8s ease-in forwards;
   pointer-events: none;

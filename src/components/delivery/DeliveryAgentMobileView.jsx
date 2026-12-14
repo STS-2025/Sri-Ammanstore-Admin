@@ -3,7 +3,7 @@ import { createPortal } from 'react-dom';
 import { 
   Truck, Phone, Navigation, CheckCircle2, XCircle, AlertTriangle, 
   Camera, KeyRound, IndianRupee, MapPin, Clock, ArrowLeft, RefreshCw,
-  FileCheck, ThumbsUp, ShieldCheck, X
+  FileCheck, ThumbsUp, ShieldCheck, X, Bike
 } from 'lucide-react';
 import { useBusinessSettings } from '../../hooks/useBusinessSettings';
 import { prepareDeliveryOtpChallenge, verifyDeliveryOtp, markDeliveryStopReached, markDeliveryStopFailed } from '../../firebase/deliveryService';
@@ -48,6 +48,7 @@ export const DeliveryAgentMobileView = ({
   const [actionType, setActionType] = useState(null); // 'deliver' | 'fail'
   const [mapStopId, setMapStopId] = useState(null);
   const [fullscreenMapStopId, setFullscreenMapStopId] = useState(null);
+  const [navigationStartedStopId, setNavigationStartedStopId] = useState(null);
   const [agentLocation, setAgentLocation] = useState(null);
   const [locationError, setLocationError] = useState('');
   const lastMapLocationRef = useRef(null);
@@ -165,6 +166,7 @@ export const DeliveryAgentMobileView = ({
 
   const handleOpenDeliverModal = (stop) => {
     setFullscreenMapStopId(null);
+    setNavigationStartedStopId(null);
     setSelectedStopForAction(stop);
     setActionType('deliver');
     setOtpCode('');
@@ -177,6 +179,7 @@ export const DeliveryAgentMobileView = ({
 
   const handleOpenFailModal = (stop) => {
     setFullscreenMapStopId(null);
+    setNavigationStartedStopId(null);
     setSelectedStopForAction(stop);
     setActionType('fail');
     setFailureReason('Customer unavailable');
@@ -385,6 +388,7 @@ export const DeliveryAgentMobileView = ({
                           type="button"
                           onClick={() => {
                             setMapStopId(stop.orderId);
+                            setNavigationStartedStopId(null);
                             setFullscreenMapStopId(stop.orderId);
                           }}
                           className="flex min-w-0 items-center gap-2 text-left text-xs text-slate-600"
@@ -702,8 +706,9 @@ export const DeliveryAgentMobileView = ({
       const origin = agentLocation
         ? `${agentLocation.latitude},${agentLocation.longitude}`
         : '';
+      const navigationStarted = navigationStartedStopId === fullscreenStop.orderId;
       const mapUrl = origin
-        ? `https://maps.google.com/maps?saddr=${encodeURIComponent(origin)}&daddr=${encodeURIComponent(destination)}&output=embed`
+        ? `https://maps.google.com/maps?saddr=${encodeURIComponent(origin)}&daddr=${encodeURIComponent(destination)}&dirflg=d&output=embed${navigationStarted ? '&nav=1' : ''}`
         : `https://maps.google.com/maps?q=${encodeURIComponent(destination)}&output=embed`;
       const isReached = fullscreenStop.status === 'reached';
 
@@ -720,7 +725,10 @@ export const DeliveryAgentMobileView = ({
             </div>
             <button
               type="button"
-              onClick={() => setFullscreenMapStopId(null)}
+              onClick={() => {
+                setFullscreenMapStopId(null);
+                setNavigationStartedStopId(null);
+              }}
               className="flex h-11 shrink-0 items-center gap-1.5 rounded-xl bg-slate-700 px-3 text-xs font-bold text-white hover:bg-slate-600"
               aria-label="Close full screen map"
             >
@@ -739,7 +747,11 @@ export const DeliveryAgentMobileView = ({
               allow="geolocation"
             />
             <div className="pointer-events-none absolute left-3 top-3 rounded-lg bg-white/95 px-3 py-2 text-[11px] font-bold text-slate-800 shadow-md">
-              {agentLocation ? (
+              {navigationStarted ? (
+                <span className="flex items-center gap-1.5 text-blue-700">
+                  <Navigation className="h-3.5 w-3.5" /> Navigation started
+                </span>
+              ) : agentLocation ? (
                 <span className="flex items-center gap-1.5 text-emerald-700">
                   <span className="h-2 w-2 animate-pulse rounded-full bg-emerald-500" /> Live location
                 </span>
@@ -755,7 +767,25 @@ export const DeliveryAgentMobileView = ({
             className="shrink-0 border-t border-slate-200 bg-white px-3 pt-3"
             style={{ paddingBottom: 'max(env(safe-area-inset-bottom), 12px)' }}
           >
-            <div className="grid grid-cols-2 gap-2">
+            <div className="grid grid-cols-3 gap-2">
+              <button
+                type="button"
+                onClick={() => setNavigationStartedStopId(fullscreenStop.orderId)}
+                disabled={navigationStarted}
+                className="relative flex min-h-12 overflow-hidden items-center justify-center gap-1.5 rounded-xl bg-emerald-600 px-2 py-3 text-xs font-bold text-white shadow-md disabled:bg-emerald-500"
+              >
+                {navigationStarted ? (
+                  <>
+                    <span className="delivery-started-text">Started</span>
+                    <Bike className="delivery-bike-started h-5 w-5" />
+                  </>
+                ) : (
+                  <>
+                    <Bike className="h-5 w-5" />
+                    Start
+                  </>
+                )}
+              </button>
               <a
                 href={`tel:${fullscreenStop.phone}`}
                 className="flex min-h-12 items-center justify-center gap-2 rounded-xl bg-slate-900 px-3 py-3 text-xs font-bold text-white"
@@ -783,7 +813,7 @@ export const DeliveryAgentMobileView = ({
                   <button
                     type="button"
                     onClick={() => handleOpenFailModal(fullscreenStop)}
-                    className="col-span-2 flex min-h-12 items-center justify-center gap-2 rounded-xl bg-rose-600 px-3 py-3 text-xs font-bold text-white shadow-md"
+                    className="col-span-3 flex min-h-12 items-center justify-center gap-2 rounded-xl bg-rose-600 px-3 py-3 text-xs font-bold text-white shadow-md"
                   >
                     <XCircle className="h-4 w-4 shrink-0" />
                     Mark Failed
