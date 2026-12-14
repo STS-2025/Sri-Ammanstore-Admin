@@ -1,4 +1,4 @@
-import { collection, doc, getDocs, getDoc, query, where, limit, setDoc, updateDoc, addDoc, deleteDoc, serverTimestamp, writeBatch, increment, runTransaction } from 'firebase/firestore';
+import { collection, doc, getDocs, getDoc, query, where, limit, setDoc, updateDoc, addDoc, deleteDoc, serverTimestamp, writeBatch, increment, runTransaction, arrayUnion } from 'firebase/firestore';
 import { db, functions, isFirebaseConfigured } from './config';
 import { COLLECTIONS } from './collections';
 import { INITIAL_DELIVERY_AGENTS, INITIAL_DELIVERY_BATCHES } from '../data/deliveryAndMarketingSeedData';
@@ -142,14 +142,17 @@ export const createDeliveryAgent = async (agentData, user) => {
     }
   }
 
-  await logActivity(
-    user || { id: 'admin', name: 'Delivery Manager' },
-    'delivery.agent_create',
-    COLLECTIONS.DELIVERY_AGENTS,
-    newAgent.id,
-    `Added delivery fleet agent ${newAgent.name} (${newAgent.vehicleNumber})`,
-    { agent: newAgent }
-  );
+  await logActivity({
+    userId: user?.uid,
+    userEmail: user?.email,
+    userRole: user?.role,
+    action: 'delivery.agent_create',
+    module: 'Delivery',
+    targetId: newAgent.id,
+    targetType: 'delivery_agent',
+    reason: `Added delivery fleet agent ${newAgent.name} (${newAgent.vehicleNumber})`,
+    metadata: { agent: newAgent }
+  });
 
   return newAgent;
 };
@@ -237,14 +240,17 @@ export const updateDeliveryAgent = async (agentId, updates, user) => {
     }
   }
 
-  await logActivity(
-    user || { id: 'admin', name: 'Delivery Manager' },
-    'delivery.agent_update',
-    COLLECTIONS.DELIVERY_AGENTS,
-    agentId,
-    `Updated agent ${updated.name} profile / vehicle details`,
-    { updates }
-  );
+  await logActivity({
+    userId: user?.uid,
+    userEmail: user?.email,
+    userRole: user?.role,
+    action: 'delivery.agent_update',
+    module: 'Delivery',
+    targetId: agentId,
+    targetType: 'delivery_agent',
+    reason: `Updated agent ${updated.name} profile / vehicle details`,
+    metadata: { updates }
+  });
 
   return updated;
 };
@@ -342,6 +348,19 @@ export const createDeliveryBatch = async (batchData, user) => {
       deliveredAt: stop.deliveredAt || null
     }))
   };
+  const assignedAt = new Date().toISOString();
+  const assigningActor = {
+    uid: user?.uid || null,
+    name: user?.displayName || user?.name || '',
+    email: user?.email || '',
+    role: user?.role || ''
+  };
+  const assignedRider = {
+    uid: newBatch.agentId || null,
+    name: newBatch.agentName || '',
+    email: newBatch.agentEmail || '',
+    role: 'delivery_agent'
+  };
 
   const batches = getStoredBatches();
   batches.unshift(newBatch);
@@ -374,11 +393,40 @@ export const createDeliveryBatch = async (batchData, user) => {
         createdAt: serverTimestamp()
       });
       newBatch.stops.forEach((stop) => {
+        const dispatchEvent = {
+          status: 'out_for_delivery',
+          label: 'Delivery Assigned / Dispatched',
+          timestamp: assignedAt,
+          actor: assigningActor.name || assigningActor.email || 'Not recorded',
+          actorUid: assigningActor.uid,
+          actorName: assigningActor.name,
+          actorEmail: assigningActor.email,
+          actorRole: assigningActor.role,
+          assignedRider
+        };
         batch.update(doc(db, COLLECTIONS.ORDERS, stop.orderId), {
           status: 'out_for_delivery',
           ...(newBatch.agentId ? { deliveryAgentId: newBatch.agentId } : {}),
           ...(newBatch.agentName ? { deliveryAgentName: newBatch.agentName } : {}),
+          deliveryAssignedAt: assignedAt,
+          deliveryAssignedByUid: assigningActor.uid,
+          timeline: arrayUnion(dispatchEvent),
           updatedAt: serverTimestamp()
+        });
+        batch.set(doc(collection(db, COLLECTIONS.ORDER_STATUS_HISTORY)), {
+          orderId: stop.orderId,
+          oldStatus: 'packed',
+          newStatus: 'out_for_delivery',
+          reason: `Assigned to rider ${assignedRider.name || 'Not recorded'} for batch ${newBatch.batchNumber}`,
+          actor: dispatchEvent.actor,
+          actorUid: assigningActor.uid,
+          actorName: assigningActor.name,
+          actorEmail: assigningActor.email,
+          actorRole: assigningActor.role,
+          assignedRider,
+          batchId: newBatch.id,
+          batchNumber: newBatch.batchNumber,
+          timestamp: serverTimestamp()
         });
       });
       if (newBatch.agentId) {
@@ -405,9 +453,42 @@ export const createDeliveryBatch = async (batchData, user) => {
       const targetIds = new Set(newBatch.stops.map(s => s.orderId));
       ordersList.forEach(o => {
         if (targetIds.has(o.id) || targetIds.has(o.orderNumber)) {
+          const oldStatus = o.status;
           o.status = 'out_for_delivery';
           o.deliveryAgentId = newBatch.agentId;
           o.deliveryAgentName = newBatch.agentName;
+          o.deliveryAssignedAt = assignedAt;
+          o.timeline = [
+            ...(o.timeline || []),
+            {
+              status: 'out_for_delivery',
+              label: 'Delivery Assigned / Dispatched',
+              timestamp: assignedAt,
+              actor: assigningActor.name || assigningActor.email || 'Not recorded',
+              actorUid: assigningActor.uid,
+              actorName: assigningActor.name,
+              actorEmail: assigningActor.email,
+              actorRole: assigningActor.role,
+              assignedRider
+            }
+          ];
+          o.orderStatusHistory = [
+            ...(o.orderStatusHistory || []),
+            {
+              id: `local-${Date.now()}-${o.id}`,
+              orderId: o.id,
+              oldStatus,
+              newStatus: 'out_for_delivery',
+              reason: `Assigned to rider ${assignedRider.name || 'Not recorded'}`,
+              actor: assigningActor.name || assigningActor.email || 'Not recorded',
+              actorUid: assigningActor.uid,
+              actorName: assigningActor.name,
+              actorEmail: assigningActor.email,
+              actorRole: assigningActor.role,
+              assignedRider,
+              timestamp: assignedAt
+            }
+          ];
           updated = true;
         }
       });
@@ -419,14 +500,17 @@ export const createDeliveryBatch = async (batchData, user) => {
     console.error('Error updating order status cache after batch creation:', e);
   }
 
-  await logActivity(
-    user || { id: 'admin', name: 'Delivery Manager' },
-    'delivery.batch_create',
-    COLLECTIONS.DELIVERY_BATCHES,
-    newBatch.id,
-    `Created dispatch batch ${newBatch.batchNumber} with ${newBatch.totalOrders} orders for agent ${newBatch.agentName || 'Unassigned'}`,
-    { batch: newBatch }
-  );
+  await logActivity({
+    userId: user?.uid,
+    userEmail: user?.email,
+    userRole: user?.role,
+    action: 'delivery.batch_create',
+    module: 'Delivery',
+    targetId: newBatch.id,
+    targetType: 'delivery_batch',
+    reason: `Created dispatch batch ${newBatch.batchNumber} with ${newBatch.totalOrders} orders for agent ${newBatch.agentName || 'Unassigned'}`,
+    metadata: { batch: newBatch }
+  });
 
   return newBatch;
 };
@@ -459,13 +543,16 @@ export const reorderBatchStops = async (batchId, newOrderedStops, user) => {
     }
   }
 
-  await logActivity(
-    user || { id: 'admin', name: 'Delivery Manager' },
-    'delivery.route_reorder',
-    COLLECTIONS.DELIVERY_BATCHES,
-    batchId,
-    `Reordered delivery stops sequence for batch ${batches[idx].batchNumber}`
-  );
+  await logActivity({
+    userId: user?.uid,
+    userEmail: user?.email,
+    userRole: user?.role,
+    action: 'delivery.route_reorder',
+    module: 'Delivery',
+    targetId: batchId,
+    targetType: 'delivery_batch',
+    reason: `Reordered delivery stops sequence for batch ${batches[idx].batchNumber}`
+  });
 
   return batches[idx];
 };
@@ -575,6 +662,68 @@ export const updateStopDeliveryStatus = async (batchId, orderId, { status, failu
     }
   }
 
+  const lifecycleAt = status === 'delivered'
+    ? (stop.deliveredAt || new Date().toISOString())
+    : status === 'failed'
+      ? (stop.failedAt || new Date().toISOString())
+      : new Date().toISOString();
+  const lifecycleActor = {
+    uid: user?.uid || null,
+    name: user?.displayName || user?.name || '',
+    email: user?.email || '',
+    role: user?.role || 'delivery_agent'
+  };
+  try {
+    const rawOrders = localStorage.getItem('grocery_admin_orders_v3');
+    if (rawOrders) {
+      const orderList = JSON.parse(rawOrders);
+      let changed = false;
+      orderList.forEach((order) => {
+        if (order.id !== orderId && order.orderNumber !== orderId) return;
+        const oldStatus = order.status;
+        const label = status === 'delivered'
+          ? 'Delivered to Customer'
+          : status === 'failed'
+            ? 'Delivery Attempt Failed'
+            : 'Delivery Stop Reached';
+        const timelineEntry = {
+          status,
+          label,
+          timestamp: lifecycleAt,
+          ...(status === 'failed' ? { reason: stop.failureReason, failureNotes: stop.failureNotes } : {}),
+          actor: lifecycleActor.name || lifecycleActor.email || 'Not recorded',
+          actorUid: lifecycleActor.uid,
+          actorName: lifecycleActor.name,
+          actorEmail: lifecycleActor.email,
+          actorRole: lifecycleActor.role
+        };
+        if (status === 'delivered') order.status = 'delivered';
+        order.timeline = [...(order.timeline || []), timelineEntry];
+        order.orderStatusHistory = [
+          ...(order.orderStatusHistory || []),
+          {
+            id: `local-${Date.now()}-${orderId}`,
+            orderId,
+            oldStatus,
+            newStatus: status,
+            reason: status === 'failed' ? stop.failureReason : status === 'delivered' ? 'OTP-verified delivery completed.' : 'Delivery agent reached the stop.',
+            failureNotes: status === 'failed' ? stop.failureNotes : undefined,
+            actor: timelineEntry.actor,
+            actorUid: lifecycleActor.uid,
+            actorName: lifecycleActor.name,
+            actorEmail: lifecycleActor.email,
+            actorRole: lifecycleActor.role,
+            timestamp: lifecycleAt
+          }
+        ];
+        changed = true;
+      });
+      if (changed) localStorage.setItem('grocery_admin_orders_v3', JSON.stringify(orderList));
+    }
+  } catch (err) {
+    console.warn('Could not update local order lifecycle cache:', err);
+  }
+
   if (isFirebaseConfigured) {
     try {
       await updateDoc(doc(db, COLLECTIONS.DELIVERY_BATCHES, firestoreDocumentId), {
@@ -588,14 +737,17 @@ export const updateStopDeliveryStatus = async (batchId, orderId, { status, failu
     }
   }
 
-  await logActivity(
-    user || { id: 'rider', name: 'Delivery Rider' },
-    status === 'delivered' ? 'delivery.order_delivered' : 'delivery.order_failed',
-    COLLECTIONS.DELIVERY_BATCHES,
-    batchId,
-    `Order ${orderId} marked as ${status.toUpperCase()}${status === 'failed' ? ` (Reason: ${failureReason})` : ''}`,
-    { orderId, status, failureReason, failureNotes }
-  );
+  await logActivity({
+    userId: user?.uid,
+    userEmail: user?.email,
+    userRole: user?.role,
+    action: status === 'delivered' ? 'delivery.order_delivered' : 'delivery.order_failed',
+    module: 'Delivery',
+    targetId: batchId,
+    targetType: 'delivery_batch',
+    reason: `Order ${orderId} marked as ${status.toUpperCase()}${status === 'failed' ? ` (Reason: ${failureReason})` : ''}`,
+    metadata: { orderId, status, failureReason, failureNotes }
+  });
 
   return batch;
 };
@@ -692,14 +844,17 @@ export const reconcileAgentCodDeposit = async (agentId, depositAmount, paymentMo
     }
   }
 
-  await logActivity(
-    user || { id: 'accounts', name: 'Accounts Staff' },
-    'financials.cod_settlement',
-    COLLECTIONS.COD_COLLECTIONS,
-    reconciliationRecord.id,
-    `Settled ₹${amount} COD cash collected by ${agent.name}. Remaining pending: ₹${Math.max(0, (Number(agent.codCollectedToday) || 0) - (Number(agent.codDepositedToday) || 0))}`,
-    { agentId, depositAmount: amount, paymentMode, referenceNote }
-  );
+  await logActivity({
+    userId: user?.uid,
+    userEmail: user?.email,
+    userRole: user?.role,
+    action: 'financials.cod_settlement',
+    module: 'Delivery',
+    targetId: reconciliationRecord.id,
+    targetType: 'cod_collection',
+    reason: `Settled ₹${amount} COD cash collected by ${agent.name}. Remaining pending: ₹${Math.max(0, (Number(agent.codCollectedToday) || 0) - (Number(agent.codDepositedToday) || 0))}`,
+    metadata: { agentId, depositAmount: amount, paymentMode, referenceNote }
+  });
 
   return { agent, record: reconciliationRecord };
 };
@@ -723,15 +878,87 @@ export const reassignBatchRider = async (batchId, newAgentId, user) => {
 
   const oldBatch = batches[batchIndex];
   const oldAgentId = oldBatch.agentId;
-
   const agents = getStoredAgents();
   const newAgent = agents.find(a => a.id === newAgentId || a.uid === newAgentId);
   if (!newAgent) throw new Error('Selected replacement rider not found');
+  const activeStops = (oldBatch.stops || []).filter((stop) => ['pending', 'reached'].includes(stop.status));
+  if (!activeStops.length) throw new Error('This delivery batch has no active stops to reassign.');
 
-  // 1. Update batch with new rider details
-  oldBatch.agentId = newAgent.id;
-  oldBatch.agentName = newAgent.name;
-  oldBatch.agentEmail = newAgent.email || '';
+  const reassignedAt = new Date().toISOString();
+  const reassignmentActor = {
+    uid: user?.uid || null,
+    name: user?.displayName || user?.name || '',
+    email: user?.email || '',
+    role: user?.role || ''
+  };
+  const assignedRider = {
+    uid: newAgent.id,
+    name: newAgent.name || '',
+    email: newAgent.email || '',
+    role: 'delivery_agent'
+  };
+  const reassignedBatch = {
+    ...oldBatch,
+    agentId: newAgent.id,
+    agentName: newAgent.name,
+    agentEmail: newAgent.email || ''
+  };
+
+  if (isFirebaseConfigured) {
+    try {
+      const batch = writeBatch(db);
+      batch.update(doc(db, COLLECTIONS.DELIVERY_BATCHES, batchId), {
+        agentId: newAgent.id,
+        agentName: newAgent.name,
+        agentEmail: newAgent.email || '',
+        updatedAt: serverTimestamp()
+      });
+      activeStops.forEach((stop) => {
+        const orderRef = doc(db, COLLECTIONS.ORDERS, stop.orderId);
+        const historyRef = doc(collection(db, COLLECTIONS.ORDER_STATUS_HISTORY));
+        const event = {
+          status: 'delivery_reassigned',
+          label: 'Delivery Rider Reassigned',
+          timestamp: reassignedAt,
+          actor: reassignmentActor.name || reassignmentActor.email || 'Not recorded',
+          actorUid: reassignmentActor.uid,
+          actorName: reassignmentActor.name,
+          actorEmail: reassignmentActor.email,
+          actorRole: reassignmentActor.role,
+          assignedRider
+        };
+        batch.update(orderRef, {
+          deliveryAgentId: newAgent.id,
+          deliveryAgentName: newAgent.name,
+          deliveryAssignedAt: reassignedAt,
+          deliveryAssignedByUid: reassignmentActor.uid,
+          timeline: arrayUnion(event),
+          updatedAt: serverTimestamp()
+        });
+        batch.set(historyRef, {
+          orderId: stop.orderId,
+          oldStatus: 'out_for_delivery',
+          newStatus: 'delivery_reassigned',
+          reason: `Reassigned to rider ${assignedRider.name || 'Not recorded'}`,
+          actor: event.actor,
+          actorUid: reassignmentActor.uid,
+          actorName: reassignmentActor.name,
+          actorEmail: reassignmentActor.email,
+          actorRole: reassignmentActor.role,
+          assignedRider,
+          batchId,
+          batchNumber: oldBatch.batchNumber,
+          timestamp: serverTimestamp()
+        });
+      });
+      await batch.commit();
+    } catch (error) {
+      console.error('Firestore batch reassign failed:', error);
+      throw error;
+    }
+  }
+
+  batches[batchIndex] = reassignedBatch;
   saveStoredBatches(batches);
 
   // 2. Revert old rider status if no other active batches assigned
@@ -760,11 +987,42 @@ export const reassignBatchRider = async (batchId, newAgentId, user) => {
     if (rawOrders) {
       const ordersList = JSON.parse(rawOrders);
       let updated = false;
-      const targetIds = new Set((oldBatch.stops || []).map(s => s.orderId));
+      const targetIds = new Set(activeStops.map(s => s.orderId));
       ordersList.forEach(o => {
         if (targetIds.has(o.id) || targetIds.has(o.orderNumber)) {
           o.deliveryAgentId = newAgent.id;
           o.deliveryAgentName = newAgent.name;
+          o.deliveryAssignedAt = reassignedAt;
+          o.deliveryAssignedByUid = reassignmentActor.uid;
+          const event = {
+            status: 'delivery_reassigned',
+            label: 'Delivery Rider Reassigned',
+            timestamp: reassignedAt,
+            actor: reassignmentActor.name || reassignmentActor.email || 'Not recorded',
+            actorUid: reassignmentActor.uid,
+            actorName: reassignmentActor.name,
+            actorEmail: reassignmentActor.email,
+            actorRole: reassignmentActor.role,
+            assignedRider
+          };
+          o.timeline = [...(o.timeline || []), event];
+          o.orderStatusHistory = [
+            ...(o.orderStatusHistory || []),
+            {
+              id: `local-${Date.now()}-${o.id}`,
+              orderId: o.id,
+              oldStatus: 'out_for_delivery',
+              newStatus: 'delivery_reassigned',
+              reason: `Reassigned to rider ${assignedRider.name || 'Not recorded'}`,
+              actor: event.actor,
+              actorUid: reassignmentActor.uid,
+              actorName: reassignmentActor.name,
+              actorEmail: reassignmentActor.email,
+              actorRole: reassignmentActor.role,
+              assignedRider,
+              timestamp: reassignedAt
+            }
+          ];
           updated = true;
         }
       });
@@ -776,30 +1034,19 @@ export const reassignBatchRider = async (batchId, newAgentId, user) => {
     console.error('Error updating orders on rider reassign:', e);
   }
 
-  // 5. Firestore update if configured
-  if (isFirebaseConfigured) {
-    try {
-      await updateDoc(doc(db, COLLECTIONS.DELIVERY_BATCHES, batchId), {
-        agentId: newAgent.id,
-        agentName: newAgent.name,
-        agentEmail: newAgent.email || '',
-        updatedAt: serverTimestamp()
-      });
-    } catch (e) {
-      console.warn('Firestore batch reassign failed:', e);
-    }
-  }
+  await logActivity({
+    userId: user?.uid,
+    userEmail: user?.email,
+    userRole: user?.role,
+    action: 'delivery.batch_reassign',
+    module: 'Delivery',
+    targetId: batchId,
+    targetType: 'delivery_batch',
+    reason: `Reassigned delivery batch ${oldBatch.batchNumber} to rider ${newAgent.name}`,
+    metadata: { oldAgentId, newAgentId: newAgent.id }
+  });
 
-  await logActivity(
-    user || { id: 'admin', name: 'Delivery Manager' },
-    'delivery.batch_reassign',
-    COLLECTIONS.DELIVERY_BATCHES,
-    batchId,
-    `Reassigned delivery batch ${oldBatch.batchNumber} to rider ${newAgent.name}`,
-    { oldAgentId, newAgentId: newAgent.id }
-  );
-
-  return oldBatch;
+  return reassignedBatch;
 };
 
 /**
@@ -830,13 +1077,16 @@ export const deleteDeliveryBatch = async (batchId, user) => {
     }
   }
 
-  await logActivity(
-    user || { id: 'admin', name: 'Delivery Manager' },
-    'delivery.batch_delete',
-    COLLECTIONS.DELIVERY_BATCHES,
-    batchId,
-    `Deleted delivery batch ${target?.batchNumber || batchId}`
-  );
+  await logActivity({
+    userId: user?.uid,
+    userEmail: user?.email,
+    userRole: user?.role,
+    action: 'delivery.batch_delete',
+    module: 'Delivery',
+    targetId: batchId,
+    targetType: 'delivery_batch',
+    reason: `Deleted delivery batch ${target?.batchNumber || batchId}`
+  });
 
   return true;
 };
@@ -871,13 +1121,16 @@ export const clearAllDeliveryBatches = async (user) => {
     }
   }
 
-  await logActivity(
-    user || { id: 'admin', name: 'Delivery Manager' },
-    'delivery.clear_all_batches',
-    COLLECTIONS.DELIVERY_BATCHES,
-    'all',
-    'Cleared all test delivery batches'
-  );
+  await logActivity({
+    userId: user?.uid,
+    userEmail: user?.email,
+    userRole: user?.role,
+    action: 'delivery.clear_all_batches',
+    module: 'Delivery',
+    targetId: 'all',
+    targetType: 'delivery_batch',
+    reason: 'Cleared all test delivery batches'
+  });
 
   return true;
 };

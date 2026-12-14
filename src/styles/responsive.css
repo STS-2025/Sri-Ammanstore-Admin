@@ -32,6 +32,11 @@ canvas {
     width: 100% !important;
   }
 
+  /* Dedicated delivery rider mode: keep the app edge-to-edge and 100dvh-safe. */
+  body:has(.delivery-rider-app) {
+    overflow: hidden;
+  }
+
   input,
   select,
   textarea {

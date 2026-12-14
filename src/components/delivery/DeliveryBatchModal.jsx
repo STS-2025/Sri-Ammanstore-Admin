@@ -111,10 +111,38 @@ const getOrderWeight = (order, products) => {
   };
 };
 
-export const DeliveryBatchModal = ({ isOpen, onClose, onSave, availableOrders = [], agents = [], batches = [] }) => {
+const createDeliveryStop = (order, orderWeight) => {
+  const customerPhone = getOrderPhone(order);
+  const paymentMethod = String(order.paymentMethod || order.paymentMode || order.paymentType || 'COD').toUpperCase();
+  return {
+    orderId: order.id,
+    customerName: order.customerName,
+    phone: customerPhone,
+    phoneComplete: Boolean(customerPhone),
+    address: order.deliveryAddress?.addressLine || order.deliveryAddress?.street || '',
+    locality: order.deliveryAddress?.locality || order.deliveryAddress?.city || order.deliveryAddress?.district || '',
+    paymentMethod,
+    codAmount: paymentMethod === 'COD' ? getOrderAmount(order) : 0,
+    weightKg: orderWeight.weightKg,
+    weightComplete: orderWeight.complete,
+    weightBreakdown: orderWeight.weightBreakdown || [],
+    status: 'pending'
+  };
+};
+
+export const DeliveryBatchModal = ({
+  isOpen,
+  onClose,
+  onSave,
+  availableOrders = [],
+  agents = [],
+  batches = [],
+  initialOrderId = null
+}) => {
   const businessSettings = useBusinessSettings();
   const [products, setProducts] = useState([]);
   const [loadingProductWeights, setLoadingProductWeights] = useState(false);
+  const [hasLoadedProductWeights, setHasLoadedProductWeights] = useState(false);
   const [productWeightLoadError, setProductWeightLoadError] = useState('');
   const [selectedOrderIds, setSelectedOrderIds] = useState([]);
   const [assignedAgentId, setAssignedAgentId] = useState('');
@@ -129,14 +157,19 @@ export const DeliveryBatchModal = ({ isOpen, onClose, onSave, availableOrders = 
       setAssignedAgentId('');
       setClusterLocality('');
       setOrderedStops([]);
+      setHasLoadedProductWeights(false);
       return undefined;
     }
     let active = true;
     setLoadingProductWeights(true);
+    setHasLoadedProductWeights(false);
     setProductWeightLoadError('');
     getAllProducts()
       .then((loadedProducts) => {
-        if (active) setProducts(loadedProducts || []);
+        if (active) {
+          setProducts(loadedProducts || []);
+          setHasLoadedProductWeights(true);
+        }
       })
       .catch((error) => {
         if (active) setProductWeightLoadError(error.message || 'Product weights could not be loaded.');
@@ -168,11 +201,12 @@ export const DeliveryBatchModal = ({ isOpen, onClose, onSave, availableOrders = 
   // Filter available orders (status 'packed', 'confirmed', 'ready', or 'picking' AND not already assigned to any batch or rider)
   const dispatchableOrders = useMemo(() => {
     return availableOrders.filter(o => {
-      const isDispatchableStatus = 
-        o.status === 'packed' || 
-        o.status === 'confirmed' || 
-        o.status === 'ready' || 
-        o.status === 'picking';
+      const isDispatchableStatus = initialOrderId
+        ? o.id === initialOrderId && o.status === 'packed'
+        : o.status === 'packed' ||
+          o.status === 'confirmed' ||
+          o.status === 'ready' ||
+          o.status === 'picking';
       const isAlreadyAssigned = 
         alreadyAssignedOrderIds.has(o.id) || 
         alreadyAssignedOrderIds.has(o.orderNumber) ||
@@ -181,7 +215,7 @@ export const DeliveryBatchModal = ({ isOpen, onClose, onSave, availableOrders = 
         o.status === 'cancelled';
       return isDispatchableStatus && !isAlreadyAssigned;
     });
-  }, [availableOrders, alreadyAssignedOrderIds]);
+  }, [availableOrders, alreadyAssignedOrderIds, initialOrderId]);
 
   // Selected orders list
   const selectedOrders = useMemo(() => {
@@ -191,6 +225,24 @@ export const DeliveryBatchModal = ({ isOpen, onClose, onSave, availableOrders = 
     dispatchableOrders.map((order) => [order.id, getOrderWeight(order, products)])
   ), [dispatchableOrders, products]);
   const assignedAgent = agents.find((agent) => agent.id === assignedAgentId);
+
+  useEffect(() => {
+    if (!isOpen || !initialOrderId || !hasLoadedProductWeights || productWeightLoadError) return;
+    const order = dispatchableOrders.find((candidate) => candidate.id === initialOrderId);
+    if (!order) return;
+
+    const orderWeight = orderWeights.get(order.id) || getOrderWeight(order, products);
+    setSelectedOrderIds([order.id]);
+    setOrderedStops([createDeliveryStop(order, orderWeight)]);
+  }, [
+    isOpen,
+    initialOrderId,
+    hasLoadedProductWeights,
+    productWeightLoadError,
+    dispatchableOrders,
+    orderWeights,
+    products
+  ]);
 
   useEffect(() => {
     if (!isOpen) return;
@@ -212,22 +264,7 @@ export const DeliveryBatchModal = ({ isOpen, onClose, onSave, availableOrders = 
     } else {
       nextIds = [...selectedOrderIds, order.id];
       const orderWeight = orderWeights.get(order.id) || getOrderWeight(order, products);
-      const customerPhone = getOrderPhone(order);
-      const newStop = {
-        orderId: order.id,
-        customerName: order.customerName,
-        phone: customerPhone,
-        phoneComplete: Boolean(customerPhone),
-        address: order.deliveryAddress?.addressLine || order.deliveryAddress?.street || '',
-        locality: order.deliveryAddress?.locality || order.deliveryAddress?.city || order.deliveryAddress?.district || '',
-        paymentMethod: String(order.paymentMethod || order.paymentMode || order.paymentType || 'COD').toUpperCase(),
-        codAmount: String(order.paymentMethod || order.paymentMode || order.paymentType || 'COD').toUpperCase() === 'COD' ? getOrderAmount(order) : 0,
-        weightKg: orderWeight.weightKg,
-        weightComplete: orderWeight.complete,
-        weightBreakdown: orderWeight.weightBreakdown || [],
-        status: 'pending'
-      };
-      setOrderedStops(prev => [...prev, newStop]);
+      setOrderedStops(prev => [...prev, createDeliveryStop(order, orderWeight)]);
     }
     setSelectedOrderIds(nextIds);
   };
@@ -320,8 +357,14 @@ export const DeliveryBatchModal = ({ isOpen, onClose, onSave, availableOrders = 
               <Package className="w-5 h-5" />
             </div>
             <div>
-              <h3 className="text-lg font-bold">Create Delivery Dispatch Batch</h3>
-              <p className="text-xs text-slate-400">Cluster 5–20 orders, enforce capacity & sequence delivery stops</p>
+              <h3 className="text-lg font-bold">
+                {initialOrderId ? 'Assign Rider & Dispatch Order' : 'Create Delivery Dispatch Batch'}
+              </h3>
+              <p className="text-xs text-slate-400">
+                {initialOrderId
+                  ? 'Assign a fleet rider to this packed order and send it out for delivery.'
+                  : 'Cluster 5–20 orders, enforce capacity & sequence delivery stops'}
+              </p>
             </div>
           </div>
           <button
@@ -456,7 +499,9 @@ export const DeliveryBatchModal = ({ isOpen, onClose, onSave, availableOrders = 
                 <span className="text-xs font-bold text-slate-800 uppercase tracking-wider">
                   Available Orders ({dispatchableOrders.length})
                 </span>
-                <span className="text-xs text-slate-500">Click to select (5–20 recommended)</span>
+                <span className="text-xs text-slate-500">
+                  {initialOrderId ? 'Packed order selected' : 'Click to select (5–20 recommended)'}
+                </span>
               </div>
 
               {loadingProductWeights && <p className="py-2 text-center text-[11px] text-slate-500">Loading product weights from the catalog...</p>}

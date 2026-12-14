@@ -16,6 +16,8 @@ export const DataTable = ({
   onSelectAll,
   bulkActions,
   onRowClick,
+  rowClassName = () => '',
+  onRowAnimationEnd,
   stickyHeader = true,
   exportFilename = 'grocery-export.csv'
 }) => {
@@ -191,9 +193,14 @@ export const DataTable = ({
                   <tr
                     key={rowId}
                     onClick={() => onRowClick && onRowClick(row)}
+                    onAnimationEnd={(event) => {
+                      if (event.target === event.currentTarget && onRowAnimationEnd) {
+                        onRowAnimationEnd(row, index);
+                      }
+                    }}
                     className={`transition-colors hover:bg-slate-50/80 ${
                       isSelected ? 'bg-emerald-50/40' : index % 2 === 1 ? 'bg-slate-50/30' : 'bg-white'
-                    } ${onRowClick ? 'cursor-pointer' : ''}`}
+                    } ${onRowClick ? 'cursor-pointer' : ''} ${rowClassName(row, index)}`}
                   >
                     {selectable && (
                       <td

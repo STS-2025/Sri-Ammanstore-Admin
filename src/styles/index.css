@@ -68,6 +68,72 @@
     @apply block text-xs font-semibold text-slate-700 uppercase tracking-wider mb-1.5;
   }
 }
+
+@keyframes dispatch-order-row-away {
+  0%, 35% {
+    opacity: 1;
+    transform: translateX(0);
+  }
+  100% {
+    opacity: 0;
+    transform: translateX(48px);
+  }
+}
+
+@keyframes dispatch-truck-drive-away {
+  0% {
+    opacity: 0;
+    transform: translateX(-36px);
+  }
+  12% {
+    opacity: 1;
+    transform: translateX(0);
+  }
+  78% {
+    opacity: 1;
+    transform: translateX(90px);
+  }
+  100% {
+    opacity: 0;
+    transform: translateX(150px);
+  }
+}
+
+.dispatching-order-row {
+  animation: dispatch-order-row-away 1.8s ease-in forwards;
+  pointer-events: none;
+}
+
+.dispatching-order-row > td:last-child {
+  position: relative;
+  overflow: hidden;
+}
+
+.dispatching-order-truck {
+  position: absolute;
+  inset: 0;
+  z-index: 2;
+  pointer-events: none;
+}
+
+.dispatching-order-truck svg {
+  position: absolute;
+  top: 50%;
+  left: 0;
+  width: 30px;
+  height: 24px;
+  color: #6d28d9;
+  animation: dispatch-truck-drive-away 1.8s ease-in forwards;
+  filter: drop-shadow(0 2px 2px rgb(15 23 42 / 20%));
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .dispatching-order-row,
+  .dispatching-order-truck svg {
+    animation-duration: 0.01ms;
+  }
+}
+
 @media print {
   @page {
     size: 80mm 150mm;

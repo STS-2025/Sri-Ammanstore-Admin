@@ -217,15 +217,15 @@ export const DeliveryAgentMobileView = ({
 
   return (
     <>
-    <div className="max-w-md mx-auto bg-slate-100 min-h-screen pb-16 shadow-2xl border-x border-slate-200">
+    <div className="delivery-rider-app mx-auto h-[100dvh] w-full max-w-md overflow-x-hidden overflow-y-auto bg-slate-100 pb-[calc(1rem+env(safe-area-inset-bottom))] shadow-2xl sm:border-x sm:border-slate-200">
       {/* Top Mobile Bar */}
-      <div className="bg-slate-900 text-white p-4 sticky top-16 z-20 shadow-md">
-        <div className="flex items-center justify-between">
+      <header className="sticky top-0 z-20 border-b border-slate-800 bg-slate-900 px-3.5 py-3 text-white shadow-md" style={{ paddingTop: 'max(env(safe-area-inset-top), 12px)' }}>
+        <div className="flex items-center justify-between gap-2">
           <div className="flex items-center gap-3">
             {onCloseSimulation && (
               <button
                 onClick={onCloseSimulation}
-                className="p-1.5 bg-slate-800 hover:bg-slate-700 rounded-lg text-slate-300"
+                className="flex h-11 w-11 shrink-0 items-center justify-center rounded-xl border border-slate-700 bg-slate-800 text-slate-300 hover:bg-slate-700"
                 title="Exit Simulation"
               >
                 <ArrowLeft className="w-5 h-5" />
@@ -242,53 +242,65 @@ export const DeliveryAgentMobileView = ({
             </div>
           </div>
 
-          <div className="text-right">
-            <span className="text-[10px] uppercase font-bold px-2 py-0.5 rounded bg-emerald-500/20 text-emerald-300 border border-emerald-500/30">
+          <div className="shrink-0 text-right">
+            <span className="inline-block rounded-md border border-emerald-500/30 bg-emerald-500/20 px-2 py-0.5 text-[10px] font-bold uppercase text-emerald-300">
               Rider Portal
             </span>
-            <p className="mt-1 max-w-[150px] text-[10px] text-slate-400">{businessSettings.storeAddress || `${businessSettings.storeName || 'Store'} Hub address not configured`}</p>
+            <p className="mt-1 max-w-[140px] truncate text-[10px] text-slate-400">{businessSettings.storeAddress || `${businessSettings.storeName || 'Store'} Hub`}</p>
           </div>
         </div>
 
-        {/* Quick KPI Strip */}
-        <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 mt-4 pt-3 border-t border-slate-800 text-center">
-          <div className="bg-slate-800/80 p-2 rounded-xl">
-            <span className="text-[10px] text-slate-400 uppercase">Assigned</span>
-            <p className="text-base font-bold text-white">{stops.length}</p>
+        <div className="mt-2 grid grid-cols-4 divide-x divide-slate-700 border-t border-slate-800 pt-2 text-center">
+          <div>
+            <span className="block text-[9px] uppercase text-slate-400">Stops</span>
+            <p className="text-sm font-bold text-white">{stops.length}</p>
           </div>
-          <div className="bg-slate-800/80 p-2 rounded-xl">
-            <span className="text-[10px] text-amber-400 uppercase">Pending</span>
-            <p className="text-base font-bold text-amber-400">{pendingCount}</p>
+          <div>
+            <span className="block text-[9px] uppercase text-amber-400">Pending</span>
+            <p className="text-sm font-bold text-amber-400">{pendingCount}</p>
           </div>
-          <div className="bg-slate-800/80 p-2 rounded-xl">
-            <span className="text-[10px] text-emerald-400 uppercase">Delivered</span>
-            <p className="text-base font-bold text-emerald-400">{deliveredCount}</p>
+          <div>
+            <span className="block text-[9px] uppercase text-emerald-400">Done</span>
+            <p className="text-sm font-bold text-emerald-400">{deliveredCount}</p>
           </div>
-          <div className="bg-slate-800/80 p-2 rounded-xl">
-            <span className="text-[10px] text-cyan-400 uppercase">COD Due</span>
-            <p className="text-sm font-bold text-cyan-300">₹{totalCodPending}</p>
+          <div>
+            <span className="block text-[9px] uppercase text-amber-300">COD</span>
+            <p className="text-sm font-bold text-amber-300">₹{totalCodPending}</p>
           </div>
         </div>
-      </div>
+      </header>
 
       {/* Batch Header */}
       {activeBatch ? (
-        <div className="p-4">
-          <div className="bg-white p-3.5 rounded-xl border border-slate-200 shadow-xs mb-3">
-            <div className="flex items-center justify-between">
-              <div>
-                <span className="text-[10px] font-bold text-slate-400 uppercase">Current Run</span>
-                <h3 className="text-xs font-bold text-slate-900">{activeBatch.batchNumber}</h3>
-                <p className="text-[11px] text-slate-500">{activeBatch.clusterLocality}</p>
+        <div className="p-3">
+          <section className="mb-3 rounded-xl border border-slate-200 bg-white px-3 py-2.5 shadow-sm" aria-label="Current delivery run">
+            <div className="flex items-center justify-between gap-3">
+              <div className="min-w-0">
+                <span className="text-[9px] font-bold uppercase text-slate-400">Current run</span>
+                <h3 className="truncate text-sm font-bold text-slate-900">{activeBatch.batchNumber}</h3>
+                <p className="truncate text-[11px] text-slate-500">{activeBatch.clusterLocality || 'Assigned route'}</p>
               </div>
-              <div className="text-right">
-                <span className="text-xs font-bold text-emerald-700 bg-emerald-50 px-2 py-0.5 rounded border border-emerald-200">
+              <div className="shrink-0 text-right">
+                <span className="inline-block rounded-md border border-emerald-200 bg-emerald-50 px-2 py-1 text-[10px] font-bold text-emerald-700">
                   {activeBatch.status.toUpperCase()}
                 </span>
-                <p className="text-[10px] text-slate-400 mt-1">Est. {activeBatch.estimatedMinutes} mins</p>
+                <p className="mt-1 text-[10px] text-slate-500">~{activeBatch.estimatedMinutes || 0} min</p>
               </div>
             </div>
-          </div>
+            {stops.length > 0 && (
+              <div className="mt-2 flex items-center gap-2">
+                <div className="h-1.5 flex-1 overflow-hidden rounded-full bg-slate-100">
+                  <div
+                    className="h-full rounded-full bg-emerald-500"
+                    style={{ width: `${Math.round(((deliveredCount + failedCount) / stops.length) * 100)}%` }}
+                  />
+                </div>
+                <span className="text-[10px] font-bold tabular-nums text-slate-500">
+                  {deliveredCount + failedCount}/{stops.length}
+                </span>
+              </div>
+            )}
+          </section>
 
           {/* Sequential Order Cards */}
           <div className="space-y-3">
@@ -440,50 +452,47 @@ export const DeliveryAgentMobileView = ({
                         );
                       })()}
 
-                      <div className='flex flex-row gap-2'>
-
+                      <div className="grid grid-cols-1 gap-2">
                         {mapStopId === stop.orderId && (
-                        <a
-                          href={`tel:${stop.phone}`}
-                          className="flex w-[100%] items-center justify-center gap-2 py-2.5 px-3 bg-slate-900 hover:bg-slate-200 text-white rounded-xl font-bold text-xs transition-colors"
-                        >
-                          <Phone className="w-4 h-4 text-emerald-600" />
-                          Call Customer
-                        </a>
-                      )}
+                          <a
+                            href={`tel:${stop.phone}`}
+                            className="flex min-h-11 items-center justify-center gap-2 rounded-xl bg-slate-900 px-3 py-2.5 text-xs font-bold text-white"
+                          >
+                            <Phone className="h-4 w-4 text-emerald-400" />
+                            Call Customer
+                          </a>
+                        )}
 
-                      {/* Primary Execution Buttons: Large & Easy to Tap */}
-                      {!isReached ? (
-                        <button
-                          type="button"
-                          onClick={() => handleMarkReached(stop)}
-                          className="flex items-center justify-center w-full py-3 px-4 gap-2 bg-slate-900 hover:bg-slate-800 text-white rounded-xl font-bold text-xs sm:text-sm text-center shadow-md transition-colors"
-                        >
-                          <MapPin className="w-4 h-4 text-cyan-400 shrink-0" />
-                          <span>Mark Reached Location</span>
-                        </button>
-                      ) : (
-                        <div className="grid grid-cols-2 gap-2 w-[200%]">
+                        {!isReached ? (
                           <button
                             type="button"
-                            onClick={() => handleOpenDeliverModal(stop)}
-                            className="flex items-center justify-center w-full py-3 px-4 gap-2 bg-emerald-600 hover:bg--emerald-700 text-white rounded-xl font-bold text-xs sm:text-sm text-center shadow-md transition-colors"
+                            onClick={() => handleMarkReached(stop)}
+                            className="flex min-h-11 w-full items-center justify-center gap-2 rounded-xl bg-slate-900 px-4 py-3 text-xs font-bold text-white shadow-md"
                           >
-                            <CheckCircle2 className="w-4 h-4 shrink-0" />
-                            Deliver Order
+                            <MapPin className="h-4 w-4 shrink-0 text-cyan-400" />
+                            Mark Reached
                           </button>
-
-                          <button
-                            type="button"
-                            onClick={() => handleOpenFailModal(stop)}
-                            className="flex items-center justify-center w-full px-3 gap-2 bg-rose-600 hover:bg-rose-700 text-white rounded-xl font-bold text-xs text-center shadow-md transition-colors"
-                          >
-                            <XCircle className="w-4 h-4 shrink-0" />
-                            Mark Failed
-                          </button>
-                        </div>
-                      )}
-                      </div>        
+                        ) : (
+                          <div className="grid w-full grid-cols-2 gap-2">
+                            <button
+                              type="button"
+                              onClick={() => handleOpenDeliverModal(stop)}
+                              className="flex min-h-12 items-center justify-center gap-2 rounded-xl bg-emerald-600 px-3 py-3 text-xs font-bold text-white shadow-md"
+                            >
+                              <CheckCircle2 className="h-4 w-4 shrink-0" />
+                              Delivered
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => handleOpenFailModal(stop)}
+                              className="flex min-h-12 items-center justify-center gap-2 rounded-xl bg-rose-600 px-3 py-3 text-xs font-bold text-white shadow-md"
+                            >
+                              <XCircle className="h-4 w-4 shrink-0" />
+                              Failed
+                            </button>
+                          </div>
+                        )}
+                      </div>
                     </div>
                   )}
                 </div>
@@ -509,19 +518,22 @@ export const DeliveryAgentMobileView = ({
 
       {/* Deliver Order Modal */}
       {actionType === 'deliver' && selectedStopForAction && (
-        <div className="fixed inset-0 z-50 bg-slate-900/70 backdrop-blur-xs flex items-end sm:items-center justify-center p-3">
-          <div className="bg-white rounded-2xl w-full max-w-sm overflow-hidden p-5 shadow-2xl animate-in fade-in slide-in-from-bottom duration-200">
-            <div className="flex items-center justify-between pb-3 border-b border-slate-100">
+        <div className="fixed inset-0 z-[120] flex items-end justify-center bg-slate-900/70 p-0 backdrop-blur-sm sm:items-center sm:p-3">
+          <div
+            className="flex max-h-[calc(100dvh-env(safe-area-inset-top)-env(safe-area-inset-bottom))] w-full max-w-sm flex-col overflow-hidden rounded-t-2xl bg-white shadow-2xl sm:max-h-[90vh] sm:rounded-2xl"
+            style={{ marginBottom: 'env(safe-area-inset-bottom)' }}
+          >
+            <div className="flex shrink-0 items-center justify-between border-b border-slate-100 px-4 py-3">
               <div>
                 <h4 className="font-bold text-slate-900 text-sm">Confirm Delivery Handover</h4>
                 <p className="text-xs text-slate-500">{selectedStopForAction.orderId} • {selectedStopForAction.customerName}</p>
               </div>
-              <button onClick={() => setActionType(null)} className="text-slate-400 p-1">
+              <button onClick={() => { setActionType(null); setSelectedStopForAction(null); }} className="flex h-11 w-11 items-center justify-center text-slate-400">
                 <XCircle className="w-5 h-5" />
               </button>
             </div>
 
-            <div className="space-y-4 py-4">
+            <div className="min-h-0 flex-1 space-y-4 overflow-y-auto px-4 py-4">
               {/* COD Collection Check */}
               {selectedStopForAction.paymentMethod === 'COD' ? (
                 <div className="p-3 bg-amber-50 border border-amber-200 rounded-xl">
@@ -617,34 +629,39 @@ export const DeliveryAgentMobileView = ({
               </div>
             </div>
 
+            <div className="shrink-0 border-t border-slate-100 bg-white p-3">
             <button
               type="button"
               onClick={handleConfirmDeliver}
               disabled={!otpSent || otpSending || otpVerifying}
-              className="w-full py-3 bg-emerald-600 hover:bg-emerald-700 text-white rounded-xl font-bold text-sm shadow-md transition-colors flex items-center justify-center gap-2 disabled:cursor-not-allowed disabled:opacity-50"
+              className="flex min-h-12 w-full items-center justify-center gap-2 rounded-xl bg-emerald-600 py-3 text-sm font-bold text-white shadow-md transition-colors hover:bg-emerald-700 disabled:cursor-not-allowed disabled:opacity-50"
             >
               <CheckCircle2 className="w-5 h-5" />
               {otpVerifying ? 'Verifying OTP…' : 'Verify OTP & Complete Handover'}
             </button>
+            </div>
           </div>
         </div>
       )}
 
       {/* Report Delivery Failure Modal */}
       {actionType === 'fail' && selectedStopForAction && (
-        <div className="fixed inset-0 z-50 bg-slate-900/70 backdrop-blur-xs flex items-end sm:items-center justify-center p-3">
-          <div className="bg-white rounded-2xl w-full max-w-sm overflow-hidden p-5 shadow-2xl animate-in fade-in slide-in-from-bottom duration-200">
-            <div className="flex items-center justify-between pb-3 border-b border-slate-100">
+        <div className="fixed inset-0 z-[120] flex items-end justify-center bg-slate-900/70 p-0 backdrop-blur-sm sm:items-center sm:p-3">
+          <div
+            className="flex max-h-[calc(100dvh-env(safe-area-inset-top)-env(safe-area-inset-bottom))] w-full max-w-sm flex-col overflow-hidden rounded-t-2xl bg-white shadow-2xl sm:max-h-[90vh] sm:rounded-2xl"
+            style={{ marginBottom: 'env(safe-area-inset-bottom)' }}
+          >
+            <div className="flex shrink-0 items-center justify-between border-b border-slate-100 px-4 py-3">
               <div>
                 <h4 className="font-bold text-slate-900 text-sm">Report Delivery Failure</h4>
                 <p className="text-xs text-slate-500">{selectedStopForAction.orderId} • {selectedStopForAction.customerName}</p>
               </div>
-              <button onClick={() => setActionType(null)} className="text-slate-400 p-1">
+              <button onClick={() => { setActionType(null); setSelectedStopForAction(null); }} className="flex h-11 w-11 items-center justify-center text-slate-400">
                 <XCircle className="w-5 h-5" />
               </button>
             </div>
 
-            <div className="space-y-4 py-4">
+            <div className="min-h-0 flex-1 space-y-4 overflow-y-auto px-4 py-4">
               <div>
                 <label className="block text-xs font-bold text-slate-700 uppercase tracking-wider mb-1">
                   Reason for Failure *
@@ -678,14 +695,16 @@ export const DeliveryAgentMobileView = ({
               </div>
             </div>
 
+            <div className="shrink-0 border-t border-slate-100 bg-white p-3">
             <button
               type="button"
               onClick={handleConfirmFail}
-              className="w-full py-3 bg-rose-600 hover:bg-rose-700 text-white rounded-xl font-bold text-sm shadow-md transition-colors flex items-center justify-center gap-2"
+              className="flex min-h-12 w-full items-center justify-center gap-2 rounded-xl bg-rose-600 py-3 text-sm font-bold text-white shadow-md"
             >
               <AlertTriangle className="w-5 h-5" />
               Confirm Delivery Failure
             </button>
+            </div>
           </div>
         </div>
       )}
@@ -714,7 +733,7 @@ export const DeliveryAgentMobileView = ({
             <button
               type="button"
               onClick={() => setFullscreenMapStopId(null)}
-              className="flex shrink-0 items-center gap-1.5 rounded-lg bg-slate-700 px-3 py-2 text-xs font-bold text-white hover:bg-slate-600"
+              className="flex h-11 shrink-0 items-center gap-1.5 rounded-xl bg-slate-700 px-3 text-xs font-bold text-white hover:bg-slate-600"
               aria-label="Close full screen map"
             >
               <X className="h-4 w-4" /> Close
@@ -745,45 +764,44 @@ export const DeliveryAgentMobileView = ({
           )}
 
           <footer
-            className="shrink-0 space-y-2 h-[10%] border-t border-slate-200 bg-white px-3 pt-3"
+            className="shrink-0 border-t border-slate-200 bg-white px-3 pt-3"
             style={{ paddingBottom: 'max(env(safe-area-inset-bottom), 12px)' }}
           >
-            <div className='flex flex-row h-full gap-2 items-center justify-center text-center'>
+            <div className="grid grid-cols-2 gap-2">
               <a
-              href={`tel:${fullscreenStop.phone}`}
-              className="flex w-full items-center justify-center gap-2 rounded-xl bg-slate-900 px-3 py-2.5 text-xs font-bold text-white"
-            >
-              <Phone className="h-4 w-4 text-emerald-600" /> Call Customer
-            </a>
-            {!isReached ? (
-              <button
-                type="button"
-                onClick={() => handleMarkReached(fullscreenStop)}
-                className="flex w-full items-center justify-center gap-1 rounded-xl bg-slate-900 py-3 text-xs font-bold text-white"
+                href={`tel:${fullscreenStop.phone}`}
+                className="flex min-h-12 items-center justify-center gap-2 rounded-xl bg-slate-900 px-3 py-3 text-xs font-bold text-white"
               >
-                <MapPin className="h-4 w-4 text-cyan-400" /> Mark Reached Location
-              </button>
-            ) : (
-              <div className="grid grid-cols-2 gap-2 w-[200%]">
+                <Phone className="h-4 w-4 text-emerald-400" /> Call
+              </a>
+              {!isReached ? (
                 <button
                   type="button"
-                  onClick={() => handleOpenDeliverModal(stop)}
-                  className="flex items-center justify-center w-full py-3 px-4 gap-2 bg-emerald-600 hover:bg--emerald-700 text-white rounded-xl font-bold text-xs sm:text-sm text-center shadow-md transition-colors"
+                  onClick={() => handleMarkReached(fullscreenStop)}
+                  className="flex min-h-12 items-center justify-center gap-2 rounded-xl bg-slate-900 px-3 py-3 text-xs font-bold text-white"
                 >
-                  <CheckCircle2 className="w-4 h-4 shrink-0" />
-                  Deliver Order
+                  <MapPin className="h-4 w-4 text-cyan-400" /> Reached
                 </button>
-
-                <button
-                  type="button"
-                  onClick={() => handleOpenFailModal(stop)}
-                  className="flex items-center justify-center w-full px-3 gap-2 bg-rose-600 hover:bg-rose-700 text-white rounded-xl font-bold text-xs text-center shadow-md transition-colors"
-                >
-                  <XCircle className="w-4 h-4 shrink-0" />
-                  Mark Failed
-                </button>
-              </div>
-            )}
+              ) : (
+                <>
+                  <button
+                    type="button"
+                    onClick={() => handleOpenDeliverModal(fullscreenStop)}
+                    className="flex min-h-12 items-center justify-center gap-2 rounded-xl bg-emerald-600 px-3 py-3 text-xs font-bold text-white shadow-md"
+                  >
+                    <CheckCircle2 className="h-4 w-4 shrink-0" />
+                    Delivered
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => handleOpenFailModal(fullscreenStop)}
+                    className="col-span-2 flex min-h-12 items-center justify-center gap-2 rounded-xl bg-rose-600 px-3 py-3 text-xs font-bold text-white shadow-md"
+                  >
+                    <XCircle className="h-4 w-4 shrink-0" />
+                    Mark Failed
+                  </button>
+                </>
+              )}
             </div>
           </footer>
         </div>

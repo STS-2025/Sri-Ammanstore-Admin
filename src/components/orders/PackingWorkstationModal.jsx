@@ -52,6 +52,8 @@ export const PackingWorkstationModal = ({
   const notify = useNotification();
   const { currentUser, userRole } = usePermissions();
   const actionUser = currentUser ? { ...currentUser, role: currentUser.role || userRole } : null;
+  const getItemPickStatus = (item) =>
+    activeOrder?.status === 'picked' && item.pickStatus === 'pending' ? 'picked' : item.pickStatus;
 
   useEffect(() => {
     setActiveOrder(order);
@@ -72,7 +74,7 @@ export const PackingWorkstationModal = ({
 
     const normalizedCode = normalizeScanCode(cleanCode);
     const orderItems = activeOrder.items || [];
-    const isUnresolved = (item) => !['packed', 'replaced', 'unavailable'].includes(item.pickStatus);
+    const isUnresolved = (item) => !['packed', 'replaced', 'unavailable'].includes(getItemPickStatus(item));
     const findOrderItem = (matches) =>
       matches.find(isUnresolved) || matches[0];
     const getItemCodes = (item) => [
@@ -141,14 +143,15 @@ export const PackingWorkstationModal = ({
     }
 
     if (matchedItem) {
-      if (['packed', 'unavailable'].includes(matchedItem.pickStatus)) {
-        notify.info('Item Already Resolved', `${matchedItem.productName} is already ${matchedItem.pickStatus}.`);
+      const currentPickStatus = getItemPickStatus(matchedItem);
+      if (['packed', 'unavailable'].includes(currentPickStatus)) {
+        notify.info('Item Already Resolved', `${matchedItem.productName} is already ${currentPickStatus}.`);
         setScannedBarcode('');
         return;
       }
 
       try {
-        const nextStatus = matchedItem.pickStatus === 'pending' ? 'picked' : 'packed';
+        const nextStatus = currentPickStatus === 'pending' ? 'picked' : 'packed';
         const updated = await updateItemPickStatus(activeOrder.id, matchedItem.id, nextStatus, actionUser);
         setActiveOrder(updated);
         notify.success(
@@ -219,7 +222,10 @@ export const PackingWorkstationModal = ({
     }
   };
 
-  const items = activeOrder.items || [];
+  const items = (activeOrder.items || []).map((item) => ({
+    ...item,
+    pickStatus: getItemPickStatus(item)
+  }));
   const allItemsResolved = items.length > 0 &&
     items.every((item) => ['packed', 'replaced', 'unavailable'].includes(item.pickStatus));
   const hasPackedItems = items.some((item) => ['packed', 'replaced'].includes(item.pickStatus));
@@ -318,7 +324,7 @@ export const PackingWorkstationModal = ({
           </div>
 
           <div className="divide-y divide-slate-100">
-            {(activeOrder.items || []).map((item) => (
+            {items.map((item) => (
               <div
                 key={item.id}
                 className={`py-3.5 flex flex-col sm:flex-row items-start sm:items-center justify-between gap-4 p-3 rounded-xl transition-colors ${
@@ -402,12 +408,14 @@ export const PackingWorkstationModal = ({
                           <Check className="w-3.5 h-3.5" />
                           <span>Pack</span>
                         </button>
-                        <button
-                          onClick={() => handleOpenUnavailable(item)}
-                          className="px-2 py-1 rounded-lg text-xs text-rose-600 hover:bg-rose-50"
-                        >
-                          Issue?
-                        </button>
+                        {activeOrder.status !== 'picked' && (
+                          <button
+                            onClick={() => handleOpenUnavailable(item)}
+                            className="px-2 py-1 rounded-lg text-xs text-rose-600 hover:bg-rose-50"
+                          >
+                            Issue?
+                          </button>
+                        )}
                       </>
                     )}
 
@@ -457,7 +465,9 @@ export const PackingWorkstationModal = ({
               </span>
             ) : (
               <span className="text-slate-500">
-                Pick each item, then pack it. Resolve unavailable items to complete the checklist.
+                {activeOrder.status === 'picked'
+                  ? 'Pack each picked item to complete the checklist.'
+                  : 'Pick each item, then pack it. Resolve unavailable items to complete the checklist.'}
               </span>
             )}
           </div>

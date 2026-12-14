@@ -212,7 +212,7 @@ export const getAllStaffProfiles = async () => {
 };
 
 export const getActivePackingStaffProfiles = async () => {
-  const eligibleRoles = [ROLES.PACKING_STAFF, ROLES.STORE_MANAGER, ROLES.SUPER_ADMIN];
+  const eligibleRoles = [ROLES.PACKING_STAFF];
   if (!isFirebaseConfigured) {
     return Object.values(DEMO_USERS).filter((profile) =>
       eligibleRoles.includes(profile.role) && profile.status === 'active'

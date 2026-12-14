@@ -352,11 +352,11 @@ export const DeliveryPage = () => {
     });
 
     return (
-      <div className="py-4">
+      <div className={isAgentRole ? 'fixed inset-0 z-[70] h-[100dvh] w-screen overflow-hidden bg-slate-100' : 'py-2 sm:py-4'}>
         {/* Simulation Notice if triggered from Admin */}
         {isSimulatingRider && (
-          <div className="max-w-md mx-auto mb-3 bg-amber-500 text-slate-900 px-4 py-2 rounded-xl text-xs font-bold flex items-center justify-between shadow-md">
-            <span>🛵 Rider Experience Simulator Active</span>
+          <div className="mx-auto mb-2 flex max-w-md items-center justify-between rounded-lg border border-amber-300 bg-amber-100 px-3 py-2 text-[11px] font-bold text-amber-950 shadow-sm">
+            <span>Rider Experience Simulator</span>
             <div className="flex items-center gap-2">
               <select
                 value={simulatedAgentId}

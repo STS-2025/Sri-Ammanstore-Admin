@@ -521,14 +521,14 @@ export const OrderDetailModal = ({
             <div className="w-full max-w-md rounded-2xl border border-slate-200 bg-white p-5 shadow-2xl">
               <div className="mb-4">
                 <h4 id="picker-assignment-title" className="text-base font-bold text-slate-900">Assign Picking Work</h4>
-                <p className="mt-1 text-xs text-slate-500">Choose active Packing &amp; Fulfillment staff or an administrator. The order will move to Picking after assignment.</p>
+                <p className="mt-1 text-xs text-slate-500">Choose an active Packing &amp; Fulfillment Staff member. The order will move to Picking after assignment.</p>
               </div>
 
               {isLoadingPackingStaff ? (
                 <p className="py-5 text-center text-sm text-slate-500">Loading available staff…</p>
               ) : packingStaff.length ? (
                 <label className="block space-y-1.5 text-xs font-semibold text-slate-700">
-                  Picker or Administrator
+                  Packing &amp; Fulfillment Staff
                   <select
                     value={selectedPickerId}
                     onChange={(event) => setSelectedPickerId(event.target.value)}
@@ -542,7 +542,7 @@ export const OrderDetailModal = ({
                   </select>
                 </label>
               ) : (
-                <p className="rounded-lg bg-amber-50 p-3 text-sm text-amber-800">No active fulfillment staff or administrator accounts are available. The order remains confirmed.</p>
+                <p className="rounded-lg bg-amber-50 p-3 text-sm text-amber-800">No active Packing &amp; Fulfillment Staff accounts are available. The order remains confirmed.</p>
               )}
 
               <div className="mt-5 flex justify-end gap-2">

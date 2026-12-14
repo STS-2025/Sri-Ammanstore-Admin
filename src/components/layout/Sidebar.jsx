@@ -20,7 +20,8 @@ import {
   ChevronRight,
   Store,
   Flame,
-  ClipboardList
+  ClipboardList,
+  ShieldCheck
 } from 'lucide-react';
 import { usePermissions } from '../../hooks/usePermissions';
 import { PERMISSIONS } from '../../utils/permissions';
@@ -142,6 +143,13 @@ export const NAVIGATION_ITEMS = [
     name: 'Activity Logs',
     path: '/activity-logs',
     icon: History,
+    permission: PERMISSIONS.AUDIT_VIEW,
+    category: 'Governance & System'
+  },
+  {
+    name: 'Order Audit Trail',
+    path: '/order-audit',
+    icon: ShieldCheck,
     permission: PERMISSIONS.AUDIT_VIEW,
     category: 'Governance & System'
   },

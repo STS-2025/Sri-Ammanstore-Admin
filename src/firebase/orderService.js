@@ -277,6 +277,22 @@ export const getAllOrders = async ({ manualOnly = false } = {}) => {
   }
 };
 
+/** Retrieve status-history records for one online order. */
+export const getOrderAuditHistory = async (orderId) => {
+  if (!orderId) return [];
+  if (!isFirebaseConfigured) {
+    const order = getStoredOrders().find((item) => item.id === orderId || item.orderNumber === orderId);
+    return Array.isArray(order?.orderStatusHistory) ? order.orderStatusHistory : [];
+  }
+
+  const historyRef = collection(db, COLLECTIONS.ORDER_STATUS_HISTORY);
+  const historyQuery = query(historyRef, where('orderId', '==', orderId));
+  const snap = await getDocs(historyQuery);
+  return snap.docs
+    .map((historyDoc) => ({ id: historyDoc.id, ...historyDoc.data() }))
+    .sort((a, b) => new Date(a.timestamp?.toDate ? a.timestamp.toDate() : a.timestamp) - new Date(b.timestamp?.toDate ? b.timestamp.toDate() : b.timestamp));
+};
+
 /** Fetch only orders currently assigned to a packing staff member. */
 export const getOrdersAssignedToPicker = async (pickerId) => {
   if (!pickerId) return [];
@@ -302,7 +318,7 @@ export const getOrdersAssignedToPicker = async (pickerId) => {
   }
 };
 
-/** Change only the order-level status after the assigned picker completes the local checklist. */
+/** Mark the order and its items picked after the assigned picker completes the checklist. */
 export const markAssignedOrderPicked = async (orderId, pickedItemIds, user) => {
   let order;
   if (isFirebaseConfigured) {
@@ -323,15 +339,43 @@ export const markAssignedOrderPicked = async (orderId, pickedItemIds, user) => {
     throw new Error('Check every product in this order before completing picking.');
   }
 
+  const pickedItems = order.items.map((item) => ({ ...item, pickStatus: 'picked' }));
+  const pickedAt = new Date().toISOString();
+  const pickedActor = {
+    uid: user?.uid || null,
+    name: user?.displayName || user?.name || '',
+    email: user?.email || '',
+    role: user?.role || ''
+  };
+  const pickedTimelineEntry = {
+    status: 'picked',
+    label: 'Order Picked by Fulfillment Staff',
+    timestamp: pickedAt,
+    actor: pickedActor.name || pickedActor.email || 'Not recorded',
+    actorUid: pickedActor.uid,
+    actorName: pickedActor.name,
+    actorEmail: pickedActor.email,
+    actorRole: pickedActor.role
+  };
+
   if (isFirebaseConfigured) {
-    await updateDoc(doc(db, COLLECTIONS.ORDERS, order.id), { status: 'picked' });
+    await updateDoc(doc(db, COLLECTIONS.ORDERS, order.id), {
+      status: 'picked',
+      items: pickedItems,
+      pickedAt,
+      timeline: [...(order.timeline || []), pickedTimelineEntry]
+    });
     try {
       await addDoc(collection(db, COLLECTIONS.ORDER_STATUS_HISTORY), {
         orderId: order.id,
         oldStatus: 'picking',
         newStatus: 'picked',
         reason: 'Assigned fulfillment staff completed the picking checklist.',
-        actor: user?.displayName || user?.email || 'Fulfillment Staff',
+        actor: user?.displayName || user?.email || 'Not recorded',
+        actorUid: user?.uid || null,
+        actorName: user?.displayName || user?.name || '',
+        actorEmail: user?.email || '',
+        actorRole: user?.role || '',
         timestamp: serverTimestamp()
       });
     } catch (error) {
@@ -339,7 +383,29 @@ export const markAssignedOrderPicked = async (orderId, pickedItemIds, user) => {
     }
   }
 
-  const updatedOrder = { ...order, status: 'picked' };
+  const updatedOrder = {
+    ...order,
+    status: 'picked',
+    items: pickedItems,
+    pickedAt,
+    timeline: [...(order.timeline || []), pickedTimelineEntry],
+    orderStatusHistory: [
+      ...(order.orderStatusHistory || []),
+      {
+        id: `local-${Date.now()}`,
+        orderId: order.id,
+        oldStatus: 'picking',
+        newStatus: 'picked',
+        reason: 'Assigned fulfillment staff completed the picking checklist.',
+        actor: pickedTimelineEntry.actor,
+        actorUid: pickedActor.uid,
+        actorName: pickedActor.name,
+        actorEmail: pickedActor.email,
+        actorRole: pickedActor.role,
+        timestamp: pickedAt
+      }
+    ]
+  };
   const storedOrders = getStoredOrders();
   const orderIndex = storedOrders.findIndex((entry) => entry.id === order.id || entry.orderNumber === order.orderNumber);
   if (orderIndex >= 0) storedOrders[orderIndex] = updatedOrder;
@@ -430,7 +496,19 @@ export const updateOrderStatus = async (orderId, newStatus, reason = '', user, a
     status: newStatus,
     label: STATUS_LABELS[newStatus] || `Status updated to ${newStatus}`,
     timestamp: new Date().toISOString(),
-    actor: user?.displayName || user?.email || 'Operations Staff',
+    actor: user?.displayName || user?.email || 'Not recorded',
+    actorUid: user?.uid || null,
+    actorName: user?.displayName || user?.name || '',
+    actorEmail: user?.email || '',
+    actorRole: user?.role || '',
+    ...(newStatus === 'picking' && assignedPicker ? {
+      assignedActor: {
+        uid: assignedPicker.uid,
+        name: assignedPicker.displayName || assignedPicker.name || assignedPicker.email || 'Packing Staff',
+        email: assignedPicker.email || '',
+        role: assignedPicker.role || ''
+      }
+    } : {}),
     ...(reason ? { reason } : {})
   };
 
@@ -459,6 +537,26 @@ export const updateOrderStatus = async (orderId, newStatus, reason = '', user, a
       order.paymentStatus = 'paid';
       order.codCollected = order.totalAmount;
     }
+
+    if (!isFirebaseConfigured || !order.orderStatusHistory) {
+      order.orderStatusHistory = [
+        ...(order.orderStatusHistory || []),
+        {
+          id: `local-${Date.now()}`,
+          orderId: targetDocId,
+          oldStatus,
+          newStatus,
+          reason: reason || '',
+          actor: timelineEntry.actor,
+          actorUid: timelineEntry.actorUid,
+          actorName: timelineEntry.actorName,
+          actorEmail: timelineEntry.actorEmail,
+          actorRole: timelineEntry.actorRole,
+          ...(timelineEntry.assignedActor ? { assignedActor: timelineEntry.assignedActor } : {}),
+          timestamp: timelineEntry.timestamp
+        }
+      ];
+    }
   }
 
   // Firestore update
@@ -477,6 +575,11 @@ export const updateOrderStatus = async (orderId, newStatus, reason = '', user, a
         newStatus,
         reason,
         actor: timelineEntry.actor,
+        actorUid: timelineEntry.actorUid,
+        actorName: timelineEntry.actorName,
+        actorEmail: timelineEntry.actorEmail,
+        actorRole: timelineEntry.actorRole,
+        ...(newStatus === 'picking' && assignedPicker ? { assignedActor: timelineEntry.assignedActor } : {}),
         timestamp: serverTimestamp()
       });
     } catch (e) {
@@ -641,7 +744,7 @@ export const updateItemPickStatus = async (orderId, itemId, newPickStatus, user)
     existingOrder = stored.find((order) => order.id === orderId || order.orderNumber === orderId || order.orderId === orderId);
   }
   if (!existingOrder) throw new Error(`Order ${orderId} not found`);
-  if (existingOrder.status !== 'picking' || !existingOrder.assignedPickerId) {
+  if (!['picking', 'picked'].includes(existingOrder.status) || !existingOrder.assignedPickerId) {
     throw new Error('Assign a packing and fulfillment staff member before starting work on this order.');
   }
   if (user?.uid !== existingOrder.assignedPickerId && !['store_manager', 'super_admin'].includes(user?.role)) {
@@ -683,7 +786,7 @@ export const updateItemPickStatus = async (orderId, itemId, newPickStatus, user)
   order.timeline = order.timeline || [];
 
   const hasPackedItems = items.some((item) => ['packed', 'replaced'].includes(item.pickStatus));
-  if (allItemsResolved && hasPackedItems && order.status === 'picking') {
+  if (allItemsResolved && hasPackedItems && ['picking', 'picked'].includes(order.status)) {
     order.status = 'packed';
     order.packedAt = new Date().toISOString();
     order.packedBy = user?.displayName || user?.email || 'Packing Staff';
@@ -691,8 +794,28 @@ export const updateItemPickStatus = async (orderId, itemId, newPickStatus, user)
       status: 'packed',
       label: 'All Items Packed or Resolved',
       timestamp: new Date().toISOString(),
-      actor: user?.displayName || user?.email || 'Packing Staff'
+      actor: user?.displayName || user?.email || 'Not recorded',
+      actorUid: user?.uid || null,
+      actorName: user?.displayName || user?.name || '',
+      actorEmail: user?.email || '',
+      actorRole: user?.role || ''
     });
+    order.orderStatusHistory = [
+      ...(order.orderStatusHistory || []),
+      {
+        id: `local-${Date.now()}`,
+        orderId: targetDocId,
+        oldStatus: existingOrder.status,
+        newStatus: 'packed',
+        reason: 'All items packed or resolved at the packing workstation.',
+        actor: order.packedBy,
+        actorUid: user?.uid || null,
+        actorName: user?.displayName || user?.name || '',
+        actorEmail: user?.email || '',
+        actorRole: user?.role || '',
+        timestamp: order.packedAt
+      }
+    ];
   }
 
   // Update Firestore
@@ -707,6 +830,20 @@ export const updateItemPickStatus = async (orderId, itemId, newPickStatus, user)
         timeline: order.timeline || [],
         updatedAt: serverTimestamp()
       }, { merge: true });
+      if (order.status === 'packed') {
+        await addDoc(collection(db, COLLECTIONS.ORDER_STATUS_HISTORY), {
+          orderId: targetDocId,
+          oldStatus: existingOrder.status,
+          newStatus: 'packed',
+          reason: 'All items packed or resolved at the packing workstation.',
+          actor: order.packedBy,
+          actorUid: user?.uid || null,
+          actorName: user?.displayName || user?.name || '',
+          actorEmail: user?.email || '',
+          actorRole: user?.role || '',
+          timestamp: serverTimestamp()
+        });
+      }
     } catch (e) {
       console.error('[Firestore] updateItemPickStatus setDoc failed:', e);
       throw e;

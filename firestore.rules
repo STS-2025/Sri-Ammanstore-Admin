@@ -189,10 +189,22 @@ service cloud.firestore {
       allow create: if isAuthenticated(); // Customer app or staff
       allow update: if isStoreManager() ||
                        (isManualStaff() && resource.data.orderSource == 'manual' && request.resource.data.orderSource == 'manual') ||
+                       (isDeliveryManager() &&
+                        resource.data.status in ['packed', 'out_for_delivery'] &&
+                        request.resource.data.status == 'out_for_delivery' &&
+                        request.resource.data.deliveryAgentId is string &&
+                        request.resource.data.diff(resource.data).affectedKeys().hasOnly([
+                          'status', 'deliveryAgentId', 'deliveryAgentName',
+                          'deliveryAssignedAt', 'deliveryAssignedByUid', 'timeline', 'updatedAt'
+                        ])) ||
                        (isPackingStaff() && getUserRole() == 'packing_staff' &&
                         resource.data.assignedPickerId == request.auth.uid &&
-                        resource.data.status == 'picking' && request.resource.data.status == 'picked' &&
-                        request.resource.data.diff(resource.data).affectedKeys().hasOnly(['status'])) ||
+                        resource.data.status in ['picking', 'picked'] &&
+                        request.resource.data.status in ['picking', 'picked', 'packed'] &&
+                        request.resource.data.diff(resource.data).affectedKeys().hasOnly([
+                          'status', 'items', 'pickedAt', 'packedAt', 'packedBy',
+                          'timeline', 'updatedAt'
+                        ])) ||
                        (isDeliveryAgent() && resource.data.deliveryAgentId == request.auth.uid && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['deliveryNotes']));
       allow delete: if isSuperAdmin() || (isManualStaff() && resource.data.orderSource == 'manual');
     }

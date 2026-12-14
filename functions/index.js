@@ -233,7 +233,12 @@ const requireDeliveryAgent = async (request) => {
   if (profile?.status !== 'active' || profile.role !== 'delivery_agent') {
     throw new HttpsError('permission-denied', 'Only an active delivery agent can use delivery OTPs.');
   }
-  return request.auth.uid;
+  return {
+    uid: request.auth.uid,
+    name: profile.displayName || profile.name || profile.email || 'Delivery Agent',
+    email: profile.email || '',
+    role: 'delivery_agent'
+  };
 };
 
 const getDeliveryOtpRef = (orderId) => {
@@ -256,13 +261,15 @@ const getDeliveryPhoneProofRef = (uid, authTime) => {
 };
 
 exports.markDeliveryStopReached = onCall(async (request) => {
-  const agentUid = await requireDeliveryAgent(request);
+  const actor = await requireDeliveryAgent(request);
+  const agentUid = actor.uid;
   const batchId = String(request.data?.batchId || '').trim();
   const orderId = String(request.data?.orderId || '').trim();
   if (!batchId || !orderId) throw new HttpsError('invalid-argument', 'A batch and order are required.');
   const { batchRef } = await getAssignedDeliveryBatch(batchId, agentUid);
   await db.runTransaction(async (transaction) => {
-    const snapshot = await transaction.get(batchRef);
+    const orderRef = db.collection('orders').doc(orderId);
+    const [snapshot, orderSnapshot] = await Promise.all([transaction.get(batchRef), transaction.get(orderRef)]);
     if (!snapshot.exists) throw new HttpsError('not-found', 'Delivery batch not found.');
     const batch = snapshot.data();
     const stops = Array.isArray(batch.stops) ? [...batch.stops] : [];
@@ -273,12 +280,41 @@ exports.markDeliveryStopReached = onCall(async (request) => {
     }
     stops[stopIndex] = { ...stops[stopIndex], status: 'reached', reachedAt: new Date().toISOString() };
     transaction.update(batchRef, { stops, status: 'in_transit', updatedAt: new Date() });
+    if (orderSnapshot.exists) {
+      const reachedAt = stops[stopIndex].reachedAt;
+      const order = orderSnapshot.data();
+      const timelineEntry = {
+        status: 'reached',
+        label: 'Delivery Stop Reached',
+        timestamp: reachedAt,
+        actor: actor.name,
+        actorUid: actor.uid,
+        actorName: actor.name,
+        actorEmail: actor.email,
+        actorRole: actor.role
+      };
+      transaction.set(orderRef, { timeline: [...(order.timeline || []), timelineEntry], updatedAt: new Date(reachedAt) }, { merge: true });
+      const historyRef = db.collection('orderStatusHistory').doc();
+      transaction.create(historyRef, {
+        orderId,
+        oldStatus: order.status || 'out_for_delivery',
+        newStatus: 'reached',
+        reason: 'Delivery agent reached the delivery stop.',
+        actor: actor.name,
+        actorUid: actor.uid,
+        actorName: actor.name,
+        actorEmail: actor.email,
+        actorRole: actor.role,
+        timestamp: new Date(reachedAt)
+      });
+    }
   });
   return { reached: true };
 });
 
 exports.markDeliveryStopFailed = onCall(async (request) => {
-  const agentUid = await requireDeliveryAgent(request);
+  const actor = await requireDeliveryAgent(request);
+  const agentUid = actor.uid;
   const batchId = String(request.data?.batchId || '').trim();
   const orderId = String(request.data?.orderId || '').trim();
   const failureReason = String(request.data?.failureReason || 'Customer unavailable').trim();
@@ -287,8 +323,9 @@ exports.markDeliveryStopFailed = onCall(async (request) => {
   const { batchRef } = await getAssignedDeliveryBatch(batchId, agentUid);
   const agentRef = db.collection('deliveryAgents').doc(agentUid);
   await db.runTransaction(async (transaction) => {
-    const [batchSnapshot, agentSnapshot] = await Promise.all([
-      transaction.get(batchRef), transaction.get(agentRef)
+    const orderRef = db.collection('orders').doc(orderId);
+    const [batchSnapshot, agentSnapshot, orderSnapshot] = await Promise.all([
+      transaction.get(batchRef), transaction.get(agentRef), transaction.get(orderRef)
     ]);
     if (!batchSnapshot.exists) throw new HttpsError('not-found', 'Delivery batch not found.');
     const batch = batchSnapshot.data();
@@ -322,12 +359,48 @@ exports.markDeliveryStopFailed = onCall(async (request) => {
         updatedAt: new Date(failedAt)
       });
     }
+    if (orderSnapshot.exists) {
+      const order = orderSnapshot.data();
+      const timelineEntry = {
+        status: 'failed',
+        label: 'Delivery Attempt Failed',
+        timestamp: failedAt,
+        reason: failureReason,
+        failureNotes,
+        actor: actor.name,
+        actorUid: actor.uid,
+        actorName: actor.name,
+        actorEmail: actor.email,
+        actorRole: actor.role
+      };
+      transaction.set(orderRef, {
+        failedAt,
+        deliveryFailureReason: failureReason,
+        timeline: [...(order.timeline || []), timelineEntry],
+        updatedAt: new Date(failedAt)
+      }, { merge: true });
+      const historyRef = db.collection('orderStatusHistory').doc();
+      transaction.create(historyRef, {
+        orderId,
+        oldStatus: order.status || 'out_for_delivery',
+        newStatus: 'failed',
+        reason: failureReason,
+        failureNotes,
+        actor: actor.name,
+        actorUid: actor.uid,
+        actorName: actor.name,
+        actorEmail: actor.email,
+        actorRole: actor.role,
+        timestamp: new Date(failedAt)
+      });
+    }
   });
   return { failed: true };
 });
 
 exports.prepareDeliveryOtpChallenge = onCall(async (request) => {
-  const agentUid = await requireDeliveryAgent(request);
+  const actor = await requireDeliveryAgent(request);
+  const agentUid = actor.uid;
   const batchId = String(request.data?.batchId || '').trim();
   const orderId = String(request.data?.orderId || '').trim();
   if (!batchId || !orderId) throw new HttpsError('invalid-argument', 'A batch and order are required.');
@@ -354,7 +427,8 @@ exports.prepareDeliveryOtpChallenge = onCall(async (request) => {
   return { expiresInSeconds: 600 };
 });
 exports.verifyDeliveryOtp = onCall(async (request) => {
-  const agentUid = await requireDeliveryAgent(request);
+  const actor = await requireDeliveryAgent(request);
+  const agentUid = actor.uid;
   const batchId = String(request.data?.batchId || '').trim();
   const orderId = String(request.data?.orderId || '').trim();
   const customerAuthToken = String(request.data?.customerAuthToken || '').trim();
@@ -429,6 +503,18 @@ exports.verifyDeliveryOtp = onCall(async (request) => {
       ...(request.data?.proofPhotoUrl ? { proofPhotoUrl: String(request.data.proofPhotoUrl) } : {})
     };
     stops[stopIndex] = updatedStop;
+    const orderSnapshotData = orderSnapshot.data();
+    const deliveredTimelineEntry = {
+      status: 'delivered',
+      label: 'Delivered to Customer',
+      timestamp: deliveredAt,
+      actor: actor.name,
+      actorUid: actor.uid,
+      actorName: actor.name,
+      actorEmail: actor.email,
+      actorRole: actor.role,
+      otpVerified: true
+    };
 
     const hasPending = stops.some((item) => item.status === 'pending' || item.status === 'reached');
     const totalCodCollected = Number(batch.totalCodCollected || 0) +
@@ -444,10 +530,25 @@ exports.verifyDeliveryOtp = onCall(async (request) => {
       status: 'delivered',
       deliveredAt,
       deliveryOtpVerified: true,
+      timeline: [...(orderSnapshotData.timeline || []), deliveredTimelineEntry],
       ...(stop.paymentMethod === 'COD' ? { codAmountCollected: codCollectedAmount } : {}),
       ...(request.data?.proofPhotoUrl ? { proofOfDeliveryUrl: String(request.data.proofPhotoUrl) } : {}),
       updatedAt: new Date(now)
     }, { merge: true });
+    const deliveredHistoryRef = db.collection('orderStatusHistory').doc();
+    transaction.create(deliveredHistoryRef, {
+      orderId,
+      oldStatus: orderSnapshotData.status || 'out_for_delivery',
+      newStatus: 'delivered',
+      reason: 'Customer phone confirmation verified; delivery completed.',
+      actor: actor.name,
+      actorUid: actor.uid,
+      actorName: actor.name,
+      actorEmail: actor.email,
+      actorRole: actor.role,
+      otpVerified: true,
+      timestamp: new Date(deliveredAt)
+    });
     transaction.update(otpRef, { status: 'used', usedAtMs: now });
     transaction.create(phoneProofRef, {
       orderId,

@@ -20,6 +20,7 @@ import { SettingsPage } from '../pages/settings/SettingsPage';
 
 // Future Module Roadmaps (Phases 3-5)
 import { OrdersPage } from '../pages/orders/OrdersPage';
+import { OrderAuditPage } from '../pages/orders/OrderAuditPage';
 import { ManualOrdersPage } from '../pages/orders/ManualOrdersPage';
 import { ManualLandingPage } from '../pages/orders/ManualLandingPage';
 import { CreateManualOrderPage } from '../pages/orders/CreateManualOrderPage';
@@ -132,6 +133,14 @@ export const AppRoutes = () => {
           element={
             <ProtectedRoute requiredPermission={PERMISSIONS.ORDERS_VIEW}>
               <OrdersPage />
+            </ProtectedRoute>
+          }
+        />
+        <Route
+          path="order-audit"
+          element={
+            <ProtectedRoute requiredPermission={PERMISSIONS.AUDIT_VIEW}>
+              <OrderAuditPage />
             </ProtectedRoute>
           }
         />

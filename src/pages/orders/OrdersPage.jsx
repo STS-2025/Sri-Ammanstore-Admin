@@ -4,8 +4,6 @@ import {
   Search,
   Filter,
   PackageCheck,
-  Printer,
-  Eye,
   Truck,
   RotateCcw,
   CheckCircle2,
@@ -26,9 +24,11 @@ import { StatusBadge } from '../../components/common/StatusBadge';
 import { OrderDetailModal } from '../../components/orders/OrderDetailModal';
 import { PackingWorkstationModal } from '../../components/orders/PackingWorkstationModal';
 import { PrintableDocumentsModal } from '../../components/orders/PrintableDocumentsModal';
+import { DeliveryBatchModal } from '../../components/delivery/DeliveryBatchModal';
 import { PermissionGuard } from '../../components/auth/PermissionGuard';
 import { PERMISSIONS } from '../../utils/permissions';
-import { getAllOrders, subscribeToOrder, updateOrderStatus, deleteOrder, clearAllOrdersAndResetSequence } from '../../firebase/orderService';
+import { getAllOrders, subscribeToOrder, updateOrderStatus, clearAllOrdersAndResetSequence } from '../../firebase/orderService';
+import { createDeliveryBatch, getAllDeliveryAgents, getAllDeliveryBatches } from '../../firebase/deliveryService';
 import { formatCurrency, formatDateTime } from '../../utils/formatters';
 import { useNotification } from '../../context/NotificationContext';
 import { usePermissions } from '../../hooks/usePermissions';
@@ -45,7 +45,7 @@ const AdminOrdersPage = () => {
   const [orders, setOrders] = useState([]);
   const [loading, setLoading] = useState(true);
   const [searchTerm, setSearchTerm] = useState('');
-  const [statusFilter, setStatusFilter] = useState('ALL');
+  const [statusFilter, setStatusFilter] = useState('pending');
   const [paymentFilter, setPaymentFilter] = useState('ALL');
   const [priorityFilter, setPriorityFilter] = useState('ALL');
   const [selectedOrderIds, setSelectedOrderIds] = useState([]);
@@ -53,6 +53,14 @@ const AdminOrdersPage = () => {
   const [bulkAdvancing, setBulkAdvancing] = useState(false);
   const [bulkPickerOptions, setBulkPickerOptions] = useState([]);
   const [bulkPickerId, setBulkPickerId] = useState('');
+  const [bulkOrderIds, setBulkOrderIds] = useState([]);
+  const [confirmingOrderId, setConfirmingOrderId] = useState(null);
+  const [deliveryDispatchOpen, setDeliveryDispatchOpen] = useState(false);
+  const [deliveryDispatchOrderId, setDeliveryDispatchOrderId] = useState(null);
+  const [dispatchActionOrderId, setDispatchActionOrderId] = useState(null);
+  const [dispatchingOrderId, setDispatchingOrderId] = useState(null);
+  const [deliveryAgents, setDeliveryAgents] = useState([]);
+  const [deliveryBatches, setDeliveryBatches] = useState([]);
 
   // Modals
   const [detailModalOpen, setDetailModalOpen] = useState(false);
@@ -103,8 +111,7 @@ const AdminOrdersPage = () => {
 
   const filteredOrders = orders.filter((ord) => {
     if (ord.orderSource === 'manual') return false;
-    if (statusFilter === 'picking' && !['picking', 'picked'].includes(ord.status)) return false;
-    if (!['ALL', 'picking'].includes(statusFilter) && ord.status !== statusFilter) return false;
+    if (statusFilter !== 'ALL' && ord.status !== statusFilter) return false;
     if (paymentFilter !== 'ALL' && ord.paymentMethod !== paymentFilter) return false;
     if (priorityFilter !== 'ALL' && ord.priority !== priorityFilter) return false;
 
@@ -118,17 +125,6 @@ const AdminOrdersPage = () => {
       ord.assignedAgentName?.toLowerCase().includes(q)
     );
   });
-
-  const handleDeleteOrder = async (orderId) => {
-    if (!window.confirm('Are you sure you want to delete this order record?')) return;
-    try {
-      await deleteOrder(orderId, currentUser);
-      notify.success('Order Deleted', 'Order record has been removed.');
-      loadData();
-    } catch (err) {
-      notify.error('Failed to delete order', err.message);
-    }
-  };
 
   const handleClearDemoOrders = async () => {
     if (!window.confirm('Are you sure you want to clear ALL test orders and reset the Order ID counter back to 0 (so the next order will be ORD-0000001)?')) return;
@@ -152,6 +148,58 @@ const AdminOrdersPage = () => {
     setPackingModalOpen(true);
   };
 
+  const handleConfirmOrder = async (order) => {
+    if (order.status !== 'pending' || confirmingOrderId === order.id) return;
+
+    setConfirmingOrderId(order.id);
+    try {
+      const updatedOrder = await updateOrderStatus(
+        order.id,
+        'confirmed',
+        'Order verified and confirmed.',
+        actionUser
+      );
+      setOrders((current) => current.map((item) => item.id === updatedOrder.id ? updatedOrder : item));
+      notify.success('Order Confirmed', 'Order moved to the Confirmed stage.');
+    } catch (err) {
+      notify.error('Failed to confirm order', err.message);
+    } finally {
+      setConfirmingOrderId(null);
+    }
+  };
+
+  const handleOpenDeliveryDispatch = async (order) => {
+    if (order.status !== 'packed' || dispatchActionOrderId === order.id) return;
+
+    setDispatchActionOrderId(order.id);
+    try {
+      const [agents, batches] = await Promise.all([
+        getAllDeliveryAgents(),
+        getAllDeliveryBatches()
+      ]);
+      setDeliveryAgents(agents);
+      setDeliveryBatches(batches);
+      setDeliveryDispatchOrderId(order.id);
+      setDeliveryDispatchOpen(true);
+    } catch (error) {
+      notify.error('Could Not Load Delivery Assignment', error.message);
+    } finally {
+      setDispatchActionOrderId(null);
+    }
+  };
+
+  const handleSaveDeliveryDispatch = async (batchPayload) => {
+    try {
+      const batch = await createDeliveryBatch(batchPayload, actionUser);
+      setDeliveryDispatchOpen(false);
+      setDeliveryDispatchOrderId(null);
+      setDispatchingOrderId(batch.stops?.[0]?.orderId || batchPayload.stops?.[0]?.orderId);
+      notify.success('Order Dispatched', `${batch.agentName} assigned; order moved to Out for Delivery.`);
+    } catch (error) {
+      notify.error('Failed to Dispatch Order', error.message);
+    }
+  };
+
   const nextOrderStatus = {
     pending: 'confirmed',
     confirmed: 'picking',
@@ -161,20 +209,23 @@ const AdminOrdersPage = () => {
     ready: 'out_for_delivery'
   };
   const selectedOrders = orders.filter((order) => selectedOrderIds.includes(order.id));
-  const selectedConfirmedOrders = selectedOrders.filter((order) => order.status === 'confirmed');
-  const bulkAdvanceableOrders = selectedOrders.filter((order) => nextOrderStatus[order.status]);
+  const bulkTargetOrders = orders.filter((order) => bulkOrderIds.includes(order.id));
+  const bulkConfirmedOrders = bulkTargetOrders.filter((order) => order.status === 'confirmed');
+  const bulkAdvanceableOrders = bulkTargetOrders.filter((order) => nextOrderStatus[order.status]);
 
-  const handleOpenBulkAdvance = async () => {
-    if (!bulkAdvanceableOrders.length) {
+  const handleOpenBulkAdvance = async (targetOrders = selectedOrders) => {
+    const advanceableOrders = targetOrders.filter((order) => nextOrderStatus[order.status]);
+    const confirmedOrders = targetOrders.filter((order) => order.status === 'confirmed');
+    if (!advanceableOrders.length) {
       notify.info('No Orders Can Advance', 'The selected orders are already at a final stage or need an individual delivery action.');
       return;
     }
 
-    if (selectedConfirmedOrders.length) {
+    if (confirmedOrders.length) {
       try {
         const pickers = await getActivePackingStaffProfiles();
         if (!pickers.length) {
-          notify.error('No Picker Available', 'Add an active fulfillment staff member or administrator before advancing confirmed orders.');
+          notify.error('No Picker Available', 'Add an active Packing & Fulfillment Staff member before advancing confirmed orders.');
           return;
         }
         setBulkPickerOptions(pickers);
@@ -190,13 +241,14 @@ const AdminOrdersPage = () => {
       setBulkPickerId('');
     }
 
+    setBulkOrderIds(targetOrders.map((order) => order.id));
     setBulkAdvanceOpen(true);
   };
 
   const handleBulkAdvance = async () => {
     const selectedPicker = bulkPickerOptions.find((picker) => picker.uid === bulkPickerId);
-    if (selectedConfirmedOrders.length && !selectedPicker) {
-      notify.error('Select a Picker', 'Choose an active fulfillment staff member or administrator for confirmed orders.');
+    if (bulkConfirmedOrders.length && !selectedPicker) {
+      notify.error('Select a Picker', 'Choose an active Packing & Fulfillment Staff member for confirmed orders.');
       return;
     }
 
@@ -206,7 +258,7 @@ const AdminOrdersPage = () => {
       return updateOrderStatus(
         order.id,
         nextStatus,
-        'Advanced to the next stage using the bulk order action.',
+        'Advanced to the next stage using the order action.',
         actionUser,
         nextStatus === 'picking' ? selectedPicker : null
       );
@@ -214,9 +266,10 @@ const AdminOrdersPage = () => {
 
     const succeeded = results.filter((result) => result.status === 'fulfilled').length;
     const failed = results.filter((result) => result.status === 'rejected');
-    const skipped = selectedOrders.length - bulkAdvanceableOrders.length;
+    const skipped = bulkTargetOrders.length - bulkAdvanceableOrders.length;
     setBulkAdvancing(false);
     setBulkAdvanceOpen(false);
+    setBulkOrderIds([]);
     setSelectedOrderIds([]);
     await loadData();
 
@@ -278,7 +331,7 @@ const AdminOrdersPage = () => {
       header: 'Slot & Distance',
       render: (row) => (
         <div className="text-xs">
-          <span className="text-slate-800 font-medium">{row.delivery.slot}</span>
+          <span className="font-medium text-slate-800">{row.delivery.slot}</span>
           <span className="block text-[11px] text-slate-400 font-mono">~{row.delivery.estimatedDistance || "Nil"} km</span>
         </div>
       )
@@ -298,7 +351,7 @@ const AdminOrdersPage = () => {
       sortable: true,
       render: (row) => (
         <div className="text-right">
-          <div className="font-bold font-sans text-slate-900 text-xs">
+          <div className="font-sans text-xs font-bold text-slate-900">
             {formatCurrency(row.totalAmount)}
           </div>
           <span className="text-[10px] uppercase font-mono font-semibold text-slate-400">
@@ -324,18 +377,74 @@ const AdminOrdersPage = () => {
               setSelectedOrder(row);
               setDetailModalOpen(true);
             }}
-            className="p-1.5 text-slate-600 hover:text-emerald-700 hover:bg-slate-100 rounded-lg transition-colors"
+            type="button"
+            className="inline-flex items-center rounded-md border border-slate-200 bg-slate-50 px-2 py-1.5 text-[11px] font-semibold text-slate-700 transition-colors hover:bg-slate-100 hover:text-slate-900 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-slate-400 focus-visible:ring-offset-1"
             title="View Order Details"
+            aria-label={`View order ${row.orderNumber}`}
           >
-            <Eye className="w-3.5 h-3.5" />
+            View
           </button>
 
-          {statusFilter === 'picking' && (
+          {row.status === 'pending' && (
+            <PermissionGuard permission={PERMISSIONS.ORDERS_EDIT}>
+              <button
+                onClick={() => handleConfirmOrder(row)}
+                disabled={confirmingOrderId === row.id}
+                type="button"
+                className="inline-flex items-center gap-1 rounded-md border border-emerald-200 bg-emerald-100 px-2 py-1.5 text-[11px] font-semibold text-emerald-800 transition-colors hover:bg-emerald-200 hover:text-emerald-900 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500 focus-visible:ring-offset-1 disabled:cursor-not-allowed disabled:opacity-50"
+                title="Verify & Confirm Order"
+                aria-label={`Verify and confirm order ${row.orderNumber}`}
+              >
+                {confirmingOrderId === row.id
+                  ? <LoaderCircle className="w-3.5 h-3.5 animate-spin" />
+                  : <CheckCircle2 className="w-3.5 h-3.5" />}
+                <span>Verify</span>
+              </button>
+            </PermissionGuard>
+          )}
+
+          {row.status === 'confirmed' && (
+            <PermissionGuard permission={PERMISSIONS.ORDERS_EDIT}>
+              <button
+                onClick={() => handleOpenBulkAdvance([row])}
+                type="button"
+                className="inline-flex items-center gap-1 rounded-md border border-indigo-200 bg-indigo-100 px-2 py-1.5 text-[11px] font-semibold text-indigo-800 transition-colors hover:bg-indigo-200 hover:text-indigo-900 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500 focus-visible:ring-offset-1"
+                title="Assign Picker & Start Picking"
+                aria-label={`Assign picker and start picking order ${row.orderNumber}`}
+              >
+                <ArrowRight className="w-3.5 h-3.5" />
+                <span>Move</span>
+              </button>
+            </PermissionGuard>
+          )}
+
+          {row.status === 'packed' && (
+            <PermissionGuard permission={PERMISSIONS.DELIVERY_ASSIGN}>
+              {dispatchingOrderId === row.id && (
+                <span className="dispatching-order-truck" aria-hidden="true">
+                  <Truck />
+                </span>
+              )}
+              <button
+                onClick={() => handleOpenDeliveryDispatch(row)}
+                disabled={dispatchActionOrderId === row.id || dispatchingOrderId === row.id}
+                className="p-1.5 text-purple-700 hover:text-purple-800 hover:bg-purple-50 rounded-lg transition-colors disabled:opacity-50"
+                title="Assign Rider & Dispatch"
+                aria-label={`Assign a delivery rider to order ${row.orderNumber}`}
+              >
+                {dispatchActionOrderId === row.id
+                  ? <LoaderCircle className="w-3.5 h-3.5 animate-spin" />
+                  : <Truck className="w-3.5 h-3.5" />}
+              </button>
+            </PermissionGuard>
+          )}
+
+          {statusFilter === 'picked' && (
             <PermissionGuard permission={PERMISSIONS.ORDERS_PACK}>
               <button
                 onClick={() => handleOpenPacking(row)}
                 className="p-1.5 text-slate-600 hover:text-indigo-700 hover:bg-indigo-50 rounded-lg transition-colors"
-                title="Open Packing Station"
+                title="Verify & Pack Order"
               >
                 <PackageCheck className="w-3.5 h-3.5" />
               </button>
@@ -352,13 +461,6 @@ const AdminOrdersPage = () => {
             </button>
           </PermissionGuard> */}
 
-          <button
-            onClick={() => handleDeleteOrder(row.id)}
-            className="p-1.5 text-slate-400 hover:text-rose-600 hover:bg-rose-50 rounded-lg transition-colors"
-            title="Delete Order"
-          >
-            <Trash2 className="w-3.5 h-3.5" />
-          </button>
         </div>
       )
     }
@@ -383,7 +485,7 @@ const AdminOrdersPage = () => {
 
             <button
               onClick={() => handleOpenPrint(null, 'manifest')}
-              className="btn-secondary text-xs"
+              className="text-xs btn-secondary"
             >
               <Truck className="w-3.5 h-3.5" />
               <span>Print Batch Manifest</span>
@@ -391,7 +493,7 @@ const AdminOrdersPage = () => {
 
             <button
               onClick={() => handleOpenPrint(null, 'cod_sheet')}
-              className="btn-secondary text-xs"
+              className="text-xs btn-secondary"
             >
               <IndianRupee className="w-3.5 h-3.5" />
               <span>Print COD Cash Sheet</span>
@@ -399,7 +501,7 @@ const AdminOrdersPage = () => {
 
             <button
               onClick={loadData}
-              className="p-2 text-slate-400 hover:text-slate-700 rounded-xl hover:bg-white border border-slate-200 transition-colors"
+              className="p-2 transition-colors border text-slate-400 hover:text-slate-700 rounded-xl hover:bg-white border-slate-200"
               title="Refresh Orders"
             >
               <RefreshCw className="w-4 h-4" />
@@ -409,20 +511,20 @@ const AdminOrdersPage = () => {
       />
 
       {/* Filter and Search Bar */}
-      <div className="bg-white rounded-xl border border-slate-200 p-4 shadow-subtle space-y-3">
-        <div className="flex flex-col md:flex-row items-center justify-between gap-3">
+      <div className="p-4 space-y-3 bg-white border rounded-xl border-slate-200 shadow-subtle">
+        <div className="flex flex-col items-center justify-between gap-3 md:flex-row">
           <div className="relative w-full md:w-96">
-            <Search className="w-4 h-4 text-slate-400 absolute left-3 top-3 pointer-events-none" />
+            <Search className="absolute w-4 h-4 pointer-events-none text-slate-400 left-3 top-3" />
             <input
               type="text"
               value={searchTerm}
               onChange={(e) => setSearchTerm(e.target.value)}
               placeholder="Search Order ID, customer name, phone, locality..."
-              className="input-text pl-9 text-xs"
+              className="text-xs input-text pl-9"
             />
           </div>
 
-          <div className="flex items-center gap-2 w-full md:w-auto">
+          <div className="flex items-center w-full gap-2 md:w-auto">
             <select
               value={paymentFilter}
               onChange={(e) => setPaymentFilter(e.target.value)}
@@ -453,6 +555,7 @@ const AdminOrdersPage = () => {
             { id: 'pending', label: 'Pending' },
             { id: 'confirmed', label: 'Confirmed' },
             { id: 'picking', label: 'Picking' },
+            { id: 'picked', label: 'Picked' },
             { id: 'packed', label: 'Packed' },
             { id: 'out_for_delivery', label: 'Out for Delivery' },
             { id: 'delivered', label: 'Delivered' },
@@ -475,9 +578,7 @@ const AdminOrdersPage = () => {
               }`}>
                 {tab.id === 'ALL'
                   ? customerOrders.length
-                  : tab.id === 'picking'
-                    ? (statusCounts.picking || 0) + (statusCounts.picked || 0)
-                    : statusCounts[tab.id] || 0}
+                  : statusCounts[tab.id] || 0}
               </span>
             </button>
           ))}
@@ -489,6 +590,12 @@ const AdminOrdersPage = () => {
         columns={columns}
         data={filteredOrders}
         loading={loading}
+        rowClassName={(row) => row.id === dispatchingOrderId ? 'dispatching-order-row' : ''}
+        onRowAnimationEnd={(row) => {
+          if (row.id !== dispatchingOrderId) return;
+          setDispatchingOrderId(null);
+          loadData();
+        }}
         emptyTitle="No orders matching your criteria"
         selectable
         selectedRows={selectedOrderIds}
@@ -520,7 +627,7 @@ const AdminOrdersPage = () => {
                 setPrintDocType('invoice');
                 setPrintModalOpen(true);
               }}
-              className="btn-secondary text-xs py-1"
+              className="py-1 text-xs btn-secondary"
             >
               Batch Print Invoices ({selectedOrderIds.length})
             </button>
@@ -530,25 +637,25 @@ const AdminOrdersPage = () => {
 
       {bulkAdvanceOpen && (
         <div className="fixed inset-0 z-[70] flex items-center justify-center bg-slate-900/50 p-4" role="dialog" aria-modal="true" aria-labelledby="bulk-advance-title">
-          <div className="w-full max-w-lg overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-2xl">
-            <div className="border-b border-slate-100 p-5">
+          <div className="w-full max-w-lg overflow-hidden bg-white border shadow-2xl rounded-2xl border-slate-200">
+            <div className="p-5 border-b border-slate-100">
               <h2 id="bulk-advance-title" className="text-base font-bold text-slate-900">Forward selected orders</h2>
               <p className="mt-1 text-xs text-slate-500">Each order moves one stage based on its current status. Orders requiring a customer delivery confirmation are left for the delivery workflow.</p>
             </div>
             <div className="max-h-[55vh] space-y-2 overflow-y-auto p-5">
               {bulkAdvanceableOrders.map((order) => (
-                <div key={order.id} className="flex items-center justify-between gap-3 rounded-lg border border-slate-200 px-3 py-2 text-xs">
-                  <span className="min-w-0 truncate font-mono font-bold text-slate-800">{order.orderNumber}</span>
-                  <span className="flex shrink-0 items-center gap-2">
+                <div key={order.id} className="flex items-center justify-between gap-3 px-3 py-2 text-xs border rounded-lg border-slate-200">
+                  <span className="min-w-0 font-mono font-bold truncate text-slate-800">{order.orderNumber}</span>
+                  <span className="flex items-center gap-2 shrink-0">
                     <StatusBadge status={order.status} size="xs" />
                     <ArrowRight className="h-3.5 w-3.5 text-slate-400" />
                     <StatusBadge status={nextOrderStatus[order.status]} size="xs" />
                   </span>
                 </div>
               ))}
-              {selectedConfirmedOrders.length > 0 && (
+              {bulkConfirmedOrders.length > 0 && (
                 <label className="block space-y-1.5 pt-3 text-xs font-semibold text-slate-700">
-                  Picker for confirmed orders ({selectedConfirmedOrders.length})
+                  Picker for confirmed orders ({bulkConfirmedOrders.length})
                   <select
                     value={bulkPickerId}
                     onChange={(event) => setBulkPickerId(event.target.value)}
@@ -556,23 +663,26 @@ const AdminOrdersPage = () => {
                   >
                     {bulkPickerOptions.map((picker) => (
                       <option key={picker.uid} value={picker.uid}>
-                        {picker.displayName || picker.email}{picker.role === 'super_admin' ? ' (Admin)' : picker.role === 'store_manager' ? ' (Store Manager)' : ''}
+                        {picker.displayName || picker.email}
                       </option>
                     ))}
                   </select>
                 </label>
               )}
-              {selectedOrders.length > bulkAdvanceableOrders.length && (
+              {bulkTargetOrders.length > bulkAdvanceableOrders.length && (
                 <p className="pt-2 text-[11px] text-amber-700">
-                  {selectedOrders.length - bulkAdvanceableOrders.length} selected order(s) at later or final stages will not be changed.
+                  {bulkTargetOrders.length - bulkAdvanceableOrders.length} selected order(s) at later or final stages will not be changed.
                 </p>
               )}
             </div>
-            <div className="flex justify-end gap-2 border-t border-slate-100 bg-slate-50 p-4">
+            <div className="flex justify-end gap-2 p-4 border-t border-slate-100 bg-slate-50">
               <button
                 type="button"
                 disabled={bulkAdvancing}
-                onClick={() => setBulkAdvanceOpen(false)}
+                onClick={() => {
+                  setBulkAdvanceOpen(false);
+                  setBulkOrderIds([]);
+                }}
                 className="btn-secondary"
               >Cancel</button>
               <button
@@ -581,13 +691,26 @@ const AdminOrdersPage = () => {
                 onClick={handleBulkAdvance}
                 className="btn-primary"
               >
-                {bulkAdvancing ? <LoaderCircle className="h-4 w-4 animate-spin" /> : <ArrowRight className="h-4 w-4" />}
+                {bulkAdvancing ? <LoaderCircle className="w-4 h-4 animate-spin" /> : <ArrowRight className="w-4 h-4" />}
                 {bulkAdvancing ? 'Forwarding…' : `Forward ${bulkAdvanceableOrders.length} order${bulkAdvanceableOrders.length === 1 ? '' : 's'}`}
               </button>
             </div>
           </div>
         </div>
       )}
+
+      <DeliveryBatchModal
+        isOpen={deliveryDispatchOpen}
+        onClose={() => {
+          setDeliveryDispatchOpen(false);
+          setDeliveryDispatchOrderId(null);
+        }}
+        onSave={handleSaveDeliveryDispatch}
+        availableOrders={orders}
+        agents={deliveryAgents}
+        batches={deliveryBatches}
+        initialOrderId={deliveryDispatchOrderId}
+      />
 
       {/* Order Detail Modal */}
       <OrderDetailModal
