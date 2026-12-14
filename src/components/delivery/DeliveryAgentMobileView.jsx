@@ -37,6 +37,217 @@ const getFullDeliveryAddress = (stop = {}) => {
   ].filter(Boolean).map((part) => String(part).trim()))].join(', ');
 };
 
+const loadGoogleMaps = (apiKey) => {
+  if (window.google?.maps) return Promise.resolve(window.google.maps);
+  if (!apiKey) return Promise.reject(new Error('Google Maps API key is missing.'));
+  if (window.__deliveryGoogleMapsPromise) return window.__deliveryGoogleMapsPromise;
+
+  window.__deliveryGoogleMapsPromise = new Promise((resolve, reject) => {
+    const script = document.createElement('script');
+    script.src = `https://maps.googleapis.com/maps/api/js?key=${encodeURIComponent(apiKey)}&libraries=places,geometry`;
+    script.async = true;
+    script.defer = true;
+    script.onload = () => resolve(window.google.maps);
+    script.onerror = () => reject(new Error('Could not load Google Maps.'));
+    document.head.appendChild(script);
+  });
+
+  return window.__deliveryGoogleMapsPromise;
+};
+
+const GoogleLiveNavigationMap = ({ stop, agentLocation, navigationStarted }) => {
+  const containerRef = useRef(null);
+  const mapRef = useRef(null);
+  const riderMarkerRef = useRef(null);
+  const destinationMarkerRef = useRef(null);
+  const directionsRendererRef = useRef(null);
+  const previousRiderLocationRef = useRef(null);
+  const lastRouteLocationRef = useRef(null);
+  const [mapStatus, setMapStatus] = useState('Loading Google Maps...');
+
+  useEffect(() => {
+    let cancelled = false;
+    const apiKey = import.meta.env.VITE_GOOGLE_MAPS_API_KEY;
+
+    loadGoogleMaps(apiKey).then((googleMaps) => {
+      if (cancelled || !containerRef.current) return;
+
+      const initialLocation = agentLocation
+        ? { lat: agentLocation.latitude, lng: agentLocation.longitude }
+        : { lat: 11.0168, lng: 76.9558 };
+
+      const map = new googleMaps.Map(containerRef.current, {
+        center: initialLocation,
+        zoom: 15,
+        mapTypeControl: false,
+        streetViewControl: false,
+        fullscreenControl: true,
+        zoomControl: true,
+        gestureHandling: 'greedy'
+      });
+      mapRef.current = map;
+
+      const riderIcon = {
+        path: googleMaps.SymbolPath.CIRCLE,
+        scale: 9,
+        fillColor: '#2563eb',
+        fillOpacity: 1,
+        strokeColor: '#ffffff',
+        strokeWeight: 4
+      };
+      riderMarkerRef.current = new googleMaps.Marker({
+        map,
+        position: initialLocation,
+        icon: riderIcon,
+        zIndex: 1000,
+        title: 'Delivery agent live location'
+      });
+
+      directionsRendererRef.current = new googleMaps.DirectionsRenderer({
+        map,
+        suppressMarkers: true,
+        polylineOptions: {
+          strokeColor: '#2563eb',
+          strokeOpacity: 0.95,
+          strokeWeight: 7
+        }
+      });
+
+      destinationMarkerRef.current = new googleMaps.Marker({
+        map,
+        position: initialLocation,
+        visible: false,
+        title: stop.customerName || 'Customer destination'
+      });
+
+      setMapStatus(navigationStarted ? 'Calculating live route...' : 'Preparing route preview...');
+    }).catch((error) => {
+      if (!cancelled) setMapStatus(error.message || 'Google Maps unavailable.');
+    });
+
+    return () => {
+      cancelled = true;
+    };
+  }, []);
+
+  useEffect(() => {
+    if (!agentLocation || !riderMarkerRef.current) return;
+    const googleMaps = window.google?.maps;
+    if (!googleMaps) return;
+
+    const nextPosition = new googleMaps.LatLng(
+      agentLocation.latitude,
+      agentLocation.longitude
+    );
+    const previousPosition = previousRiderLocationRef.current;
+    previousRiderLocationRef.current = nextPosition;
+
+    riderMarkerRef.current.setPosition(nextPosition);
+
+    if (navigationStarted) {
+      mapRef.current?.panTo(nextPosition);
+      mapRef.current?.setZoom(Math.max(mapRef.current.getZoom() || 15, 17));
+    } else {
+      mapRef.current?.panTo(nextPosition);
+    }
+  }, [agentLocation, navigationStarted]);
+
+  useEffect(() => {
+    let cancelled = false;
+    const googleMaps = window.google?.maps;
+    if (!googleMaps || !mapRef.current || !directionsRendererRef.current) return undefined;
+
+    const origin = agentLocation
+      ? new googleMaps.LatLng(agentLocation.latitude, agentLocation.longitude)
+      : null;
+    if (!origin) {
+      setMapStatus('Waiting for live location...');
+      return undefined;
+    }
+
+    const storedLat = Number(stop.lat ?? stop.latitude ?? stop.location?.lat ?? stop.location?.latitude);
+    const storedLng = Number(stop.lng ?? stop.longitude ?? stop.lon ?? stop.location?.lng ?? stop.location?.longitude);
+    const hasStoredCoordinates = Number.isFinite(storedLat)
+      && Number.isFinite(storedLng)
+      && storedLat !== 0
+      && storedLng !== 0;
+
+    const showDestination = (destination) => {
+      if (cancelled) return;
+      destinationMarkerRef.current?.setPosition(destination);
+      destinationMarkerRef.current?.setVisible(true);
+
+      const movedSinceLastRoute = lastRouteLocationRef.current
+        ? googleMaps.geometry.spherical.computeDistanceBetween(lastRouteLocationRef.current, origin)
+        : Number.POSITIVE_INFINITY;
+
+      if (!navigationStarted && lastRouteLocationRef.current) return;
+      if (!navigationStarted && movedSinceLastRoute !== Number.POSITIVE_INFINITY) return;
+      if (navigationStarted && movedSinceLastRoute < 100 && lastRouteLocationRef.current) return;
+
+      lastRouteLocationRef.current = origin;
+      setMapStatus(navigationStarted ? 'Calculating live route...' : 'Calculating route preview...');
+
+      const directionsService = new googleMaps.DirectionsService();
+      directionsService.route({
+        origin,
+        destination,
+        travelMode: googleMaps.TravelMode.DRIVING,
+        provideRouteAlternatives: false
+      }, (result, status) => {
+        if (cancelled) return;
+        if (status !== googleMaps.DirectionsStatus.OK) {
+          setMapStatus('Google Maps could not calculate this route.');
+          return;
+        }
+
+        directionsRendererRef.current.setDirections(result);
+        const route = result.routes?.[0];
+        const leg = route?.legs?.[0];
+        if (leg) setMapStatus(`${leg.distance?.text || ''} • ${leg.duration?.text || ''}`);
+
+        if (navigationStarted) {
+          mapRef.current?.setZoom(17);
+          mapRef.current?.panTo(origin);
+        } else {
+          const bounds = new googleMaps.LatLngBounds();
+          bounds.extend(origin);
+          bounds.extend(destination);
+          mapRef.current?.fitBounds(bounds, 48);
+        }
+      });
+    };
+
+    if (hasStoredCoordinates) {
+      showDestination(new googleMaps.LatLng(storedLat, storedLng));
+    } else {
+      setMapStatus('Finding customer address...');
+      const geocoder = new googleMaps.Geocoder();
+      geocoder.geocode({ address: getFullDeliveryAddress(stop) }, (results, status) => {
+        if (cancelled) return;
+        if (status !== googleMaps.GeocoderStatus.OK || !results?.length) {
+          setMapStatus('Customer address could not be located.');
+          return;
+        }
+        showDestination(results[0].geometry.location);
+      });
+    }
+
+    return () => {
+      cancelled = true;
+    };
+  }, [stop.orderId, stop.fullAddress, stop.address, agentLocation, navigationStarted]);
+
+  return (
+    <div className="relative h-full w-full">
+      <div ref={containerRef} className="h-full w-full" aria-label="Google live delivery navigation map" />
+      <div className="pointer-events-none absolute right-3 top-3 max-w-[220px] rounded-xl bg-slate-900/90 px-3 py-2 text-right text-[11px] font-bold text-white shadow-lg">
+        {mapStatus}
+      </div>
+    </div>
+  );
+};
+
 export const DeliveryAgentMobileView = ({ 
   agent, 
   activeBatch, 
@@ -256,13 +467,13 @@ export const DeliveryAgentMobileView = ({
             {onCloseSimulation && (
               <button
                 onClick={onCloseSimulation}
-                className="flex h-11 w-11 shrink-0 items-center justify-center rounded-xl border border-slate-700 bg-slate-800 text-slate-300 hover:bg-slate-700"
+                className="flex items-center justify-center border h-11 w-11 shrink-0 rounded-xl border-slate-700 bg-slate-800 text-slate-300 hover:bg-slate-700"
                 title="Exit Simulation"
               >
                 <ArrowLeft className="w-5 h-5" />
               </button>
             )}
-            <div className="w-9 h-9 rounded-full bg-emerald-500/20 text-emerald-400 border border-emerald-500/40 flex items-center justify-center font-bold text-sm">
+            <div className="flex items-center justify-center text-sm font-bold border rounded-full w-9 h-9 bg-emerald-500/20 text-emerald-400 border-emerald-500/40">
               <Truck className="w-5 h-5" />
             </div>
             <div>
@@ -273,7 +484,7 @@ export const DeliveryAgentMobileView = ({
             </div>
           </div>
 
-          <div className="shrink-0 text-right">
+          <div className="text-right shrink-0">
             <span className="inline-block rounded-md border border-emerald-500/30 bg-emerald-500/20 px-2 py-0.5 text-[10px] font-bold uppercase text-emerald-300">
               Rider Portal
             </span>
@@ -281,7 +492,7 @@ export const DeliveryAgentMobileView = ({
           </div>
         </div>
 
-        <div className="mt-2 grid grid-cols-4 divide-x divide-slate-700 border-t border-slate-800 pt-2 text-center">
+        <div className="grid grid-cols-4 pt-2 mt-2 text-center border-t divide-x divide-slate-700 border-slate-800">
           <div>
             <span className="block text-[9px] uppercase text-slate-400">Stops</span>
             <p className="text-sm font-bold text-white">{stops.length}</p>
@@ -308,10 +519,10 @@ export const DeliveryAgentMobileView = ({
             <div className="flex items-center justify-between gap-3">
               <div className="min-w-0">
                 <span className="text-[9px] font-bold uppercase text-slate-400">Current run</span>
-                <h3 className="truncate text-sm font-bold text-slate-900">{activeBatch.batchNumber}</h3>
+                <h3 className="text-sm font-bold truncate text-slate-900">{activeBatch.batchNumber}</h3>
                 <p className="truncate text-[11px] text-slate-500">{activeBatch.clusterLocality || 'Assigned route'}</p>
               </div>
-              <div className="shrink-0 text-right">
+              <div className="text-right shrink-0">
                 <span className="inline-block rounded-md border border-emerald-200 bg-emerald-50 px-2 py-1 text-[10px] font-bold text-emerald-700">
                   {activeBatch.status.toUpperCase()}
                 </span>
@@ -319,7 +530,7 @@ export const DeliveryAgentMobileView = ({
               </div>
             </div>
             {stops.length > 0 && (
-              <div className="mt-2 flex items-center gap-2">
+              <div className="flex items-center gap-2 mt-2">
                 <div className="h-1.5 flex-1 overflow-hidden rounded-full bg-slate-100">
                   <div
                     className="h-full rounded-full bg-emerald-500"
@@ -391,11 +602,11 @@ export const DeliveryAgentMobileView = ({
                             setNavigationStartedStopId(null);
                             setFullscreenMapStopId(stop.orderId);
                           }}
-                          className="flex min-w-0 items-center gap-2 text-left text-xs text-slate-600"
+                          className="flex items-center min-w-0 gap-2 text-xs text-left text-slate-600"
                           aria-label={`Open directions to ${fullAddress}`}
                         >
-                          <MapPin className="h-4 w-4 shrink-0 text-blue-600" />
-                          <span className="min-w-0 flex-1">
+                          <MapPin className="w-4 h-4 text-blue-600 shrink-0" />
+                          <span className="flex-1 min-w-0">
                             <span className="block break-words [overflow-wrap:anywhere] font-medium leading-5 text-slate-800">
                               {fullAddress || 'Address not provided'}
                             </span>
@@ -407,7 +618,7 @@ export const DeliveryAgentMobileView = ({
                             className="flex h-11 w-[72px] shrink-0 items-center justify-center gap-1.5 rounded-xl bg-emerald-600 px-2 text-xs font-bold text-white"
                             aria-label={`Call ${stop.customerName}`}
                           >
-                            <Phone className="h-4 w-4" />
+                            <Phone className="w-4 h-4" />
                             Call
                           </a>
                         )}
@@ -452,7 +663,7 @@ export const DeliveryAgentMobileView = ({
                               }}
                               className="flex min-h-11 items-center justify-center gap-2 rounded-xl bg-blue-50 px-3 py-2.5 text-xs font-bold text-blue-700"
                             >
-                              <Navigation className="h-4 w-4 text-blue-600" />
+                              <Navigation className="w-4 h-4 text-blue-600" />
                               Direction
                             </button>
                             <button
@@ -460,26 +671,26 @@ export const DeliveryAgentMobileView = ({
                               onClick={() => handleMarkReached(stop)}
                               className="flex min-h-11 items-center justify-center gap-2 rounded-xl bg-slate-900 px-3 py-2.5 text-xs font-bold text-white shadow-md"
                             >
-                              <MapPin className="h-4 w-4 shrink-0 text-cyan-400" />
+                              <MapPin className="w-4 h-4 shrink-0 text-cyan-400" />
                               Reached
                             </button>
                           </>
                         ) : (
-                          <div className="col-span-2 grid w-full grid-cols-2 gap-2">
+                          <div className="grid w-full grid-cols-2 col-span-2 gap-2">
                             <button
                               type="button"
                               onClick={() => handleOpenDeliverModal(stop)}
-                              className="flex min-h-12 items-center justify-center gap-2 rounded-xl bg-emerald-600 px-3 py-3 text-xs font-bold text-white shadow-md"
+                              className="flex items-center justify-center gap-2 px-3 py-3 text-xs font-bold text-white shadow-md min-h-12 rounded-xl bg-emerald-600"
                             >
-                              <CheckCircle2 className="h-4 w-4 shrink-0" />
+                              <CheckCircle2 className="w-4 h-4 shrink-0" />
                               Delivered
                             </button>
                             <button
                               type="button"
                               onClick={() => handleOpenFailModal(stop)}
-                              className="flex min-h-12 items-center justify-center gap-2 rounded-xl bg-rose-600 px-3 py-3 text-xs font-bold text-white shadow-md"
+                              className="flex items-center justify-center gap-2 px-3 py-3 text-xs font-bold text-white shadow-md min-h-12 rounded-xl bg-rose-600"
                             >
-                              <XCircle className="h-4 w-4 shrink-0" />
+                              <XCircle className="w-4 h-4 shrink-0" />
                               Failed
                             </button>
                           </div>
@@ -493,12 +704,12 @@ export const DeliveryAgentMobileView = ({
           </div>
         </div>
       ) : (
-        <div className="p-8 text-center bg-white m-4 rounded-3xl border border-slate-200 shadow-sm py-12">
-          <div className="w-16 h-16 rounded-2xl bg-amber-50 text-amber-600 flex items-center justify-center mx-auto mb-4 border border-amber-200 shadow-xs">
+        <div className="p-8 py-12 m-4 text-center bg-white border shadow-sm rounded-3xl border-slate-200">
+          <div className="flex items-center justify-center w-16 h-16 mx-auto mb-4 border shadow-xs rounded-2xl bg-amber-50 text-amber-600 border-amber-200">
             <Truck className="w-8 h-8" />
           </div>
           <h3 className="text-lg font-extrabold text-slate-900">No Order Assigned</h3>
-          <p className="text-xs text-slate-500 max-w-xs mx-auto mt-2 leading-relaxed">
+          <p className="max-w-xs mx-auto mt-2 text-xs leading-relaxed text-slate-500">
             No active delivery batch or customer orders assigned to your profile yet. Once the Delivery Manager assigns orders to you, all route and customer details will appear here.
           </p>
           <div className="mt-5 inline-flex items-center gap-2 px-3.5 py-1.5 rounded-full text-xs font-bold bg-emerald-50 text-emerald-800 border border-emerald-200">
@@ -515,21 +726,21 @@ export const DeliveryAgentMobileView = ({
             className="flex max-h-[calc(100dvh-env(safe-area-inset-top)-env(safe-area-inset-bottom))] w-full max-w-sm flex-col overflow-hidden rounded-t-2xl bg-white shadow-2xl sm:max-h-[90vh] sm:rounded-2xl"
             style={{ marginBottom: 'env(safe-area-inset-bottom)' }}
           >
-            <div className="flex shrink-0 items-center justify-between border-b border-slate-100 px-4 py-3">
+            <div className="flex items-center justify-between px-4 py-3 border-b shrink-0 border-slate-100">
               <div>
-                <h4 className="font-bold text-slate-900 text-sm">Confirm Delivery Handover</h4>
+                <h4 className="text-sm font-bold text-slate-900">Confirm Delivery Handover</h4>
                 <p className="text-xs text-slate-500">{selectedStopForAction.orderId} • {selectedStopForAction.customerName}</p>
               </div>
-              <button onClick={() => { setActionType(null); setSelectedStopForAction(null); }} className="flex h-11 w-11 items-center justify-center text-slate-400">
+              <button onClick={() => { setActionType(null); setSelectedStopForAction(null); }} className="flex items-center justify-center h-11 w-11 text-slate-400">
                 <XCircle className="w-5 h-5" />
               </button>
             </div>
 
-            <div className="min-h-0 flex-1 space-y-4 overflow-y-auto px-4 py-4">
+            <div className="flex-1 min-h-0 px-4 py-4 space-y-4 overflow-y-auto">
               {/* COD Collection Check */}
               {selectedStopForAction.paymentMethod === 'COD' ? (
-                <div className="p-3 bg-amber-50 border border-amber-200 rounded-xl">
-                  <label className="block text-xs font-bold text-amber-900 uppercase tracking-wider mb-1">
+                <div className="p-3 border bg-amber-50 border-amber-200 rounded-xl">
+                  <label className="block mb-1 text-xs font-bold tracking-wider uppercase text-amber-900">
                     Collect Cash on Delivery (₹) *
                   </label>
                   <div className="relative">
@@ -539,7 +750,7 @@ export const DeliveryAgentMobileView = ({
                       value={codAmountCollected}
                       onChange={(e) => setCodAmountCollected(e.target.value)}
                       placeholder="e.g. 540"
-                      className="w-full pl-9 pr-3 py-2 text-base font-bold text-slate-900 bg-white border border-amber-300 rounded-lg focus:ring-2 focus:ring-amber-500 outline-none"
+                      className="w-full py-2 pr-3 text-base font-bold bg-white border rounded-lg outline-none pl-9 text-slate-900 border-amber-300 focus:ring-2 focus:ring-amber-500"
                     />
                   </div>
                   <p className="text-[11px] text-amber-800 mt-1">Expected bill amount: ₹{selectedStopForAction.codAmount}</p>
@@ -580,7 +791,7 @@ export const DeliveryAgentMobileView = ({
 
               {/* Customer OTP */}
               <div>
-                <label className="block text-xs font-bold text-slate-700 uppercase tracking-wider mb-1">
+                <label className="block mb-1 text-xs font-bold tracking-wider uppercase text-slate-700">
                   Customer 6-Digit Delivery OTP *
                 </label>
                 <div className="relative">
@@ -593,7 +804,7 @@ export const DeliveryAgentMobileView = ({
                     value={otpCode}
                     onChange={(e) => setOtpCode(e.target.value.replace(/\D/g, '').slice(0, 6))}
                     placeholder="Enter OTP provided by customer"
-                    className="w-full pl-9 pr-3 py-2 text-sm font-semibold tracking-wider border border-slate-300 rounded-lg focus:ring-2 focus:ring-emerald-500 outline-none"
+                    className="w-full py-2 pr-3 text-sm font-semibold tracking-wider border rounded-lg outline-none pl-9 border-slate-300 focus:ring-2 focus:ring-emerald-500"
                   />
                 </div>
               </div>
@@ -602,7 +813,7 @@ export const DeliveryAgentMobileView = ({
               {otpSent && <p className="text-[11px] text-slate-500">Ask the customer for the code. It expires after 10 minutes.</p>}
 
               {/* Proof of Delivery / Signature Toggle */}
-              <div className="flex items-center justify-between p-3 bg-slate-50 border border-slate-200 rounded-xl">
+              <div className="flex items-center justify-between p-3 border bg-slate-50 border-slate-200 rounded-xl">
                 <div className="flex items-center gap-2">
                   <FileCheck className="w-4 h-4 text-emerald-600" />
                   <span className="text-xs font-semibold text-slate-700">Doorstep Handover Verified</span>
@@ -621,12 +832,12 @@ export const DeliveryAgentMobileView = ({
               </div>
             </div>
 
-            <div className="shrink-0 border-t border-slate-100 bg-white p-3">
+            <div className="p-3 bg-white border-t shrink-0 border-slate-100">
             <button
               type="button"
               onClick={handleConfirmDeliver}
               disabled={!otpSent || otpSending || otpVerifying}
-              className="flex min-h-12 w-full items-center justify-center gap-2 rounded-xl bg-emerald-600 py-3 text-sm font-bold text-white shadow-md transition-colors hover:bg-emerald-700 disabled:cursor-not-allowed disabled:opacity-50"
+              className="flex items-center justify-center w-full gap-2 py-3 text-sm font-bold text-white transition-colors shadow-md min-h-12 rounded-xl bg-emerald-600 hover:bg-emerald-700 disabled:cursor-not-allowed disabled:opacity-50"
             >
               <CheckCircle2 className="w-5 h-5" />
               {otpVerifying ? 'Verifying OTP…' : 'Verify OTP & Complete Handover'}
@@ -643,25 +854,25 @@ export const DeliveryAgentMobileView = ({
             className="flex max-h-[calc(100dvh-env(safe-area-inset-top)-env(safe-area-inset-bottom))] w-full max-w-sm flex-col overflow-hidden rounded-t-2xl bg-white shadow-2xl sm:max-h-[90vh] sm:rounded-2xl"
             style={{ marginBottom: 'env(safe-area-inset-bottom)' }}
           >
-            <div className="flex shrink-0 items-center justify-between border-b border-slate-100 px-4 py-3">
+            <div className="flex items-center justify-between px-4 py-3 border-b shrink-0 border-slate-100">
               <div>
-                <h4 className="font-bold text-slate-900 text-sm">Report Delivery Failure</h4>
+                <h4 className="text-sm font-bold text-slate-900">Report Delivery Failure</h4>
                 <p className="text-xs text-slate-500">{selectedStopForAction.orderId} • {selectedStopForAction.customerName}</p>
               </div>
-              <button onClick={() => { setActionType(null); setSelectedStopForAction(null); }} className="flex h-11 w-11 items-center justify-center text-slate-400">
+              <button onClick={() => { setActionType(null); setSelectedStopForAction(null); }} className="flex items-center justify-center h-11 w-11 text-slate-400">
                 <XCircle className="w-5 h-5" />
               </button>
             </div>
 
-            <div className="min-h-0 flex-1 space-y-4 overflow-y-auto px-4 py-4">
+            <div className="flex-1 min-h-0 px-4 py-4 space-y-4 overflow-y-auto">
               <div>
-                <label className="block text-xs font-bold text-slate-700 uppercase tracking-wider mb-1">
+                <label className="block mb-1 text-xs font-bold tracking-wider uppercase text-slate-700">
                   Reason for Failure *
                 </label>
                 <select
                   value={failureReason}
                   onChange={(e) => setFailureReason(e.target.value)}
-                  className="w-full px-3 py-2 text-sm border border-slate-300 rounded-lg focus:ring-2 focus:ring-rose-500 outline-none bg-white font-medium"
+                  className="w-full px-3 py-2 text-sm font-medium bg-white border rounded-lg outline-none border-slate-300 focus:ring-2 focus:ring-rose-500"
                 >
                   <option value="Customer unavailable">Customer unavailable / Phone not reachable</option>
                   <option value="Wrong address">Wrong or incomplete address</option>
@@ -674,7 +885,7 @@ export const DeliveryAgentMobileView = ({
               </div>
 
               <div>
-                <label className="block text-xs font-bold text-slate-700 uppercase tracking-wider mb-1">
+                <label className="block mb-1 text-xs font-bold tracking-wider uppercase text-slate-700">
                   Rider Field Remarks (Optional)
                 </label>
                 <textarea
@@ -682,16 +893,16 @@ export const DeliveryAgentMobileView = ({
                   value={failureNotes}
                   onChange={(e) => setFailureNotes(e.target.value)}
                   placeholder="e.g. Called customer 3 times, gate locked."
-                  className="w-full px-3 py-2 text-xs border border-slate-300 rounded-lg focus:ring-2 focus:ring-rose-500 outline-none resize-none"
+                  className="w-full px-3 py-2 text-xs border rounded-lg outline-none resize-none border-slate-300 focus:ring-2 focus:ring-rose-500"
                 />
               </div>
             </div>
 
-            <div className="shrink-0 border-t border-slate-100 bg-white p-3">
+            <div className="p-3 bg-white border-t shrink-0 border-slate-100">
             <button
               type="button"
               onClick={handleConfirmFail}
-              className="flex min-h-12 w-full items-center justify-center gap-2 rounded-xl bg-rose-600 py-3 text-sm font-bold text-white shadow-md"
+              className="flex items-center justify-center w-full gap-2 py-3 text-sm font-bold text-white shadow-md min-h-12 rounded-xl bg-rose-600"
             >
               <AlertTriangle className="w-5 h-5" />
               Confirm Delivery Failure
@@ -707,20 +918,24 @@ export const DeliveryAgentMobileView = ({
         ? `${agentLocation.latitude},${agentLocation.longitude}`
         : '';
       const navigationStarted = navigationStartedStopId === fullscreenStop.orderId;
+      const googleMapsApiKey = import.meta.env.VITE_GOOGLE_MAPS_API_KEY || '';
+      const googleMapsKeyQuery = googleMapsApiKey
+        ? `&key=${encodeURIComponent(googleMapsApiKey)}`
+        : '';
       const mapUrl = origin
-        ? `https://maps.google.com/maps?saddr=${encodeURIComponent(origin)}&daddr=${encodeURIComponent(destination)}&dirflg=d&output=embed${navigationStarted ? '&nav=1' : ''}`
-        : `https://maps.google.com/maps?q=${encodeURIComponent(destination)}&output=embed`;
+        ? `https://maps.google.com/maps?saddr=${encodeURIComponent(origin)}&daddr=${encodeURIComponent(destination)}&dirflg=d&travelmode=driving&output=embed${navigationStarted ? '&nav=1' : ''}${googleMapsKeyQuery}`
+        : `https://maps.google.com/maps?q=${encodeURIComponent(destination)}&travelmode=driving&output=embed${googleMapsKeyQuery}`;
       const isReached = fullscreenStop.status === 'reached';
 
       return (
         <div className="fixed inset-0 z-[100] flex h-[100dvh] w-screen flex-col bg-white" role="dialog" aria-modal="true" aria-label={`Full screen map to ${fullscreenStop.customerName}`}>
           <header
-            className="flex shrink-0 items-center justify-between gap-3 bg-slate-900 px-4 pb-3 text-white shadow-md"
+            className="flex items-center justify-between gap-3 px-4 pb-3 text-white shadow-md shrink-0 bg-slate-900"
             style={{ paddingTop: 'max(env(safe-area-inset-top), 12px)' }}
           >
             <div className="min-w-0">
               <p className="text-[10px] font-bold uppercase tracking-wide text-emerald-300">{activeBatch?.batchNumber || 'Current delivery'}</p>
-              <p className="truncate text-sm font-bold">{fullscreenStop.customerName}</p>
+              <p className="text-sm font-bold truncate">{fullscreenStop.customerName}</p>
               <p className="truncate text-[11px] text-slate-300">{destination}</p>
             </div>
             <button
@@ -732,28 +947,24 @@ export const DeliveryAgentMobileView = ({
               className="flex h-11 shrink-0 items-center gap-1.5 rounded-xl bg-slate-700 px-3 text-xs font-bold text-white hover:bg-slate-600"
               aria-label="Close full screen map"
             >
-              <X className="h-4 w-4" /> Close
+              <X className="w-4 h-4" /> Close
             </button>
           </header>
 
-          <div className="relative min-h-0 flex-1 bg-slate-100">
-            <iframe
-              key={`fullscreen-${fullscreenStop.orderId}-${origin || 'destination'}`}
-              title={`Live route to ${fullscreenStop.customerName}`}
-              src={mapUrl}
-              className="h-full w-full border-0"
-              loading="eager"
-              referrerPolicy="no-referrer-when-downgrade"
-              allow="geolocation"
+          <div className="relative flex-1 min-h-0 bg-slate-100">
+            <GoogleLiveNavigationMap
+              stop={fullscreenStop}
+              agentLocation={agentLocation}
+              navigationStarted={navigationStarted}
             />
             <div className="pointer-events-none absolute left-3 top-3 rounded-lg bg-white/95 px-3 py-2 text-[11px] font-bold text-slate-800 shadow-md">
               {navigationStarted ? (
                 <span className="flex items-center gap-1.5 text-blue-700">
-                  <Navigation className="h-3.5 w-3.5" /> Navigation started
+                  <Navigation className="h-3.5 w-3.5" /> Navigation running
                 </span>
               ) : agentLocation ? (
                 <span className="flex items-center gap-1.5 text-emerald-700">
-                  <span className="h-2 w-2 animate-pulse rounded-full bg-emerald-500" /> Live location
+                  <span className="w-2 h-2 rounded-full animate-pulse bg-emerald-500" /> Live location
                 </span>
               ) : 'Locating delivery agent…'}
             </div>
@@ -764,58 +975,62 @@ export const DeliveryAgentMobileView = ({
           )}
 
           <footer
-            className="shrink-0 border-t border-slate-200 bg-white px-3 pt-3"
+            className="px-3 pt-3 bg-white border-t shrink-0 border-slate-200"
             style={{ paddingBottom: 'max(env(safe-area-inset-bottom), 12px)' }}
           >
             <div className="grid grid-cols-3 gap-2">
               <button
                 type="button"
-                onClick={() => setNavigationStartedStopId(fullscreenStop.orderId)}
-                disabled={navigationStarted}
-                className="relative flex min-h-12 overflow-hidden items-center justify-center gap-1.5 rounded-xl bg-emerald-600 px-2 py-3 text-xs font-bold text-white shadow-md disabled:bg-emerald-500"
+                onClick={() => setNavigationStartedStopId(
+                  navigationStarted ? null : fullscreenStop.orderId
+                )}
+                className={`relative flex min-h-12 items-center overflow-hidden rounded-xl px-2 py-3 text-xs font-bold text-white shadow-md ${
+                  navigationStarted ? 'justify-start bg-rose-600' : 'justify-center bg-emerald-600'
+                }`}
               >
                 {navigationStarted ? (
                   <>
-                    <span className="delivery-started-text">Started</span>
-                    <Bike className="delivery-bike-started h-5 w-5" />
+                    <span className="absolute inset-x-0 z-10 text-left left-8 top-4">Stop</span>
+                    <span className="absolute h-3 delivery-road-line bottom-2 left-1 right-1" />
+                    <Bike className="absolute z-10 w-5 h-5 delivery-bike-running bottom-4 right-8" />
                   </>
                 ) : (
                   <>
-                    <Bike className="h-5 w-5" />
+                    <Bike className="w-5 h-5" />
                     Start
                   </>
                 )}
               </button>
               <a
                 href={`tel:${fullscreenStop.phone}`}
-                className="flex min-h-12 items-center justify-center gap-2 rounded-xl bg-slate-900 px-3 py-3 text-xs font-bold text-white"
+                className="flex items-center justify-center gap-2 px-3 py-3 text-xs font-bold text-white min-h-12 rounded-xl bg-slate-900"
               >
-                <Phone className="h-4 w-4 text-emerald-400" /> Call
+                <Phone className="w-4 h-4 text-emerald-400" /> Call
               </a>
               {!isReached ? (
                 <button
                   type="button"
                   onClick={() => handleMarkReached(fullscreenStop)}
-                  className="flex min-h-12 items-center justify-center gap-2 rounded-xl bg-slate-900 px-3 py-3 text-xs font-bold text-white"
+                  className="flex items-center justify-center gap-2 px-3 py-3 text-xs font-bold text-white min-h-12 rounded-xl bg-slate-900"
                 >
-                  <MapPin className="h-4 w-4 text-cyan-400" /> Reached
+                  <MapPin className="w-4 h-4 text-cyan-400" /> Reached
                 </button>
               ) : (
                 <>
                   <button
                     type="button"
                     onClick={() => handleOpenDeliverModal(fullscreenStop)}
-                    className="flex min-h-12 items-center justify-center gap-2 rounded-xl bg-emerald-600 px-3 py-3 text-xs font-bold text-white shadow-md"
+                    className="flex items-center justify-center gap-2 px-3 py-3 text-xs font-bold text-white shadow-md min-h-12 rounded-xl bg-emerald-600"
                   >
-                    <CheckCircle2 className="h-4 w-4 shrink-0" />
+                    <CheckCircle2 className="w-4 h-4 shrink-0" />
                     Delivered
                   </button>
                   <button
                     type="button"
                     onClick={() => handleOpenFailModal(fullscreenStop)}
-                    className="col-span-3 flex min-h-12 items-center justify-center gap-2 rounded-xl bg-rose-600 px-3 py-3 text-xs font-bold text-white shadow-md"
+                    className="flex items-center justify-center col-span-3 gap-2 px-3 py-3 text-xs font-bold text-white shadow-md min-h-12 rounded-xl bg-rose-600"
                   >
-                    <XCircle className="h-4 w-4 shrink-0" />
+                    <XCircle className="w-4 h-4 shrink-0" />
                     Mark Failed
                   </button>
                 </>

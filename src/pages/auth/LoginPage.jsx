@@ -54,7 +54,17 @@ export const LoginPage = () => {
       const targetPath = roleDef?.defaultRoute || '/dashboard';
       navigate(targetPath, { replace: true });
     } catch (err) {
-      setError(err.message || 'Authentication failed. Please verify credentials.');
+      const statusCode = err?.code || err?.status || '';
+      const message = String(err?.message || '');
+      if (
+        statusCode === 'auth/unknown' ||
+        statusCode === 403 ||
+        /403|PERMISSION_DENIED|Permission denied on the service|Identity Toolkit/i.test(message)
+      ) {
+        setError('Firebase Authentication API is blocked or unavailable for this project. Enable Identity Platform/Identity Toolkit in Firebase Console, then allow localhost in the API key restrictions.');
+      } else {
+        setError(message || 'Authentication failed. Please verify credentials.');
+      }
     } finally {
       setIsSubmitting(false);
     }
