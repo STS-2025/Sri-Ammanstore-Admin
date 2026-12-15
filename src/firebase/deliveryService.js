@@ -9,6 +9,28 @@ const AGENTS_STORAGE_KEY = 'grocery_admin_delivery_agents_v4';
 const BATCHES_STORAGE_KEY = 'grocery_admin_delivery_batches_v4';
 const COD_STORAGE_KEY = 'grocery_admin_cod_collections_v4';
 
+const geocodeDispatchAddress = async (address) => {
+  const apiKey = import.meta.env.VITE_GOOGLE_MAPS_API_KEY;
+  if (!apiKey || !String(address || '').trim()) return null;
+
+  try {
+    const response = await fetch(
+      `https://maps.googleapis.com/maps/api/geocode/json?address=${encodeURIComponent(address)}&key=${encodeURIComponent(apiKey)}`
+    );
+    if (!response.ok) return null;
+    const data = await response.json();
+    if (data.status !== 'OK' || !data.results?.[0]) return null;
+    const location = data.results[0].geometry?.location;
+    const latitude = Number(location?.lat);
+    const longitude = Number(location?.lng);
+    if (!Number.isFinite(latitude) || !Number.isFinite(longitude)) return null;
+    return { latitude, longitude, address: data.results[0].formatted_address || address };
+  } catch (error) {
+    console.warn('[Delivery] Could not geocode dispatch address:', error);
+    return null;
+  }
+};
+
 export const prepareDeliveryOtpChallenge = async (batchId, orderId) => {
   if (!isFirebaseConfigured) {
     throw new Error('Secure delivery OTP requires a configured Firebase project.');
@@ -315,7 +337,38 @@ export const validateBatchCapacity = (orders, agentVehicle = 'two_wheeler', cust
  * Create a new delivery batch
  */
 export const createDeliveryBatch = async (batchData, user) => {
-  const stops = batchData.stops || [];
+  const stops = await Promise.all((batchData.stops || []).map(async (stop) => {
+    const latitude = Number(stop.lat ?? stop.latitude ?? stop.location?.lat);
+    const longitude = Number(stop.lng ?? stop.longitude ?? stop.location?.lng);
+    const hasCoordinates = Number.isFinite(latitude) && latitude >= -90 && latitude <= 90 &&
+      Number.isFinite(longitude) && longitude >= -180 && longitude <= 180 &&
+      !(latitude === 0 && longitude === 0);
+
+    if (hasCoordinates) {
+      return {
+        ...stop,
+        lat: latitude,
+        lng: longitude,
+        latitude,
+        longitude,
+        location: { lat: latitude, lng: longitude }
+      };
+    }
+
+    const geocoded = await geocodeDispatchAddress(stop.fullAddress || stop.address);
+    if (!geocoded) return stop;
+
+    return {
+      ...stop,
+      address: geocoded.address,
+      fullAddress: geocoded.address,
+      lat: geocoded.latitude,
+      lng: geocoded.longitude,
+      latitude: geocoded.latitude,
+      longitude: geocoded.longitude,
+      location: { lat: geocoded.latitude, lng: geocoded.longitude }
+    };
+  }));
   const invalidWeightStop = stops.find((stop) =>
     stop.weightComplete === false || !Number.isFinite(Number(stop.weightKg)) || Number(stop.weightKg) <= 0
   );
@@ -404,12 +457,25 @@ export const createDeliveryBatch = async (batchData, user) => {
           actorRole: assigningActor.role,
           assignedRider
         };
+        const stopLatitude = Number(stop.latitude ?? stop.lat);
+        const stopLongitude = Number(stop.longitude ?? stop.lng);
+        const hasStopCoordinates = Number.isFinite(stopLatitude) && Number.isFinite(stopLongitude);
         batch.update(doc(db, COLLECTIONS.ORDERS, stop.orderId), {
           status: 'out_for_delivery',
           ...(newBatch.agentId ? { deliveryAgentId: newBatch.agentId } : {}),
           ...(newBatch.agentName ? { deliveryAgentName: newBatch.agentName } : {}),
           deliveryAssignedAt: assignedAt,
           deliveryAssignedByUid: assigningActor.uid,
+          ...(hasStopCoordinates ? {
+            deliveryLatitude: stopLatitude,
+            deliveryLongitude: stopLongitude,
+            deliveryLocation: { lat: stopLatitude, lng: stopLongitude },
+            'deliveryAddress.lat': stopLatitude,
+            'deliveryAddress.lng': stopLongitude,
+            'deliveryAddress.latitude': stopLatitude,
+            'deliveryAddress.longitude': stopLongitude,
+            'deliveryAddress.location': { lat: stopLatitude, lng: stopLongitude }
+          } : {}),
           timeline: arrayUnion(dispatchEvent),
           updatedAt: serverTimestamp()
         });
@@ -454,10 +520,29 @@ export const createDeliveryBatch = async (batchData, user) => {
       ordersList.forEach(o => {
         if (targetIds.has(o.id) || targetIds.has(o.orderNumber)) {
           const oldStatus = o.status;
+          const stop = newBatch.stops.find((candidate) =>
+            candidate.orderId === o.id || candidate.orderId === o.orderNumber
+          );
+          const stopLatitude = Number(stop?.latitude ?? stop?.lat);
+          const stopLongitude = Number(stop?.longitude ?? stop?.lng);
+          const hasStopCoordinates = Number.isFinite(stopLatitude) && Number.isFinite(stopLongitude);
           o.status = 'out_for_delivery';
           o.deliveryAgentId = newBatch.agentId;
           o.deliveryAgentName = newBatch.agentName;
           o.deliveryAssignedAt = assignedAt;
+          if (hasStopCoordinates) {
+            o.deliveryLatitude = stopLatitude;
+            o.deliveryLongitude = stopLongitude;
+            o.deliveryLocation = { lat: stopLatitude, lng: stopLongitude };
+            o.deliveryAddress = {
+              ...(o.deliveryAddress && typeof o.deliveryAddress === 'object' ? o.deliveryAddress : {}),
+              lat: stopLatitude,
+              lng: stopLongitude,
+              latitude: stopLatitude,
+              longitude: stopLongitude,
+              location: { lat: stopLatitude, lng: stopLongitude }
+            };
+          }
           o.timeline = [
             ...(o.timeline || []),
             {

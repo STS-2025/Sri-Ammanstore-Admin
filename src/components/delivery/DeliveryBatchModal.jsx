@@ -2,6 +2,7 @@ import React, { useEffect, useState, useMemo } from 'react';
 import { X, Package, Truck, ArrowUpDown, ChevronUp, ChevronDown, CheckCircle, AlertTriangle, MapPin, Scale, Clock } from 'lucide-react';
 import { useBusinessSettings } from '../../hooks/useBusinessSettings';
 import { getAllProducts } from '../../firebase/productService';
+import { getOrderCoordinates } from '../../firebase/orderService';
 
 const parseWeightKg = (value, unit = '') => {
   if (value === null || value === undefined || value === '') return null;
@@ -115,6 +116,9 @@ const createDeliveryStop = (order, orderWeight) => {
   const customerPhone = getOrderPhone(order);
   const paymentMethod = String(order.paymentMethod || order.paymentMode || order.paymentType || 'COD').toUpperCase();
   const address = order.deliveryAddress || order.shippingAddress || order.address || {};
+  const orderCoordinates = getOrderCoordinates(order);
+  const latitude = orderCoordinates?.latitude ?? null;
+  const longitude = orderCoordinates?.longitude ?? null;
   const addressLine = address.addressLine ||
     address.fullAddress ||
     address.address ||
@@ -155,6 +159,13 @@ const createDeliveryStop = (order, orderWeight) => {
     district,
     state,
     pincode,
+    lat: latitude,
+    lng: longitude,
+    latitude,
+    longitude,
+    location: latitude !== null && longitude !== null
+      ? { lat: latitude, lng: longitude }
+      : null,
     paymentMethod,
     codAmount: paymentMethod === 'COD' ? getOrderAmount(order) : 0,
     weightKg: orderWeight.weightKg,
