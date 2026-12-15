@@ -57,7 +57,7 @@ const loadGoogleMaps = (apiKey) => {
   return window.__deliveryGoogleMapsPromise;
 };
 
-const GoogleLiveNavigationMap = ({ stop, agentLocation, navigationStarted }) => {
+const GoogleLiveNavigationMap = ({ stop, agentLocation, navigationStarted, routeRequestId }) => {
   const containerRef = useRef(null);
   const mapRef = useRef(null);
   const riderMarkerRef = useRef(null);
@@ -191,8 +191,6 @@ const initialLocation = currentLocation
         ? googleMaps.geometry.spherical.computeDistanceBetween(lastRouteLocationRef.current, origin)
         : Number.POSITIVE_INFINITY;
 
-      if (!navigationStarted && lastRouteLocationRef.current) return;
-      if (!navigationStarted && movedSinceLastRoute !== Number.POSITIVE_INFINITY) return;
       if (navigationStarted && movedSinceLastRoute < 100 && lastRouteLocationRef.current) return;
 
       lastRouteLocationRef.current = origin;
@@ -246,7 +244,7 @@ const initialLocation = currentLocation
     return () => {
       cancelled = true;
     };
-  }, [stop.orderId, stop.fullAddress, stop.address, agentLocation, navigationStarted]);
+  }, [stop.orderId, stop.fullAddress, stop.address, agentLocation, navigationStarted, routeRequestId]);
 
   return (
     <div className="relative w-full h-full">
@@ -272,6 +270,7 @@ export const DeliveryAgentMobileView = ({
   const [mapStopId, setMapStopId] = useState(null);
   const [fullscreenMapStopId, setFullscreenMapStopId] = useState(null);
   const [navigationStartedStopId, setNavigationStartedStopId] = useState(null);
+  const [routeRequestId, setRouteRequestId] = useState(0);
   const [agentLocation, setAgentLocation] = useState(null);
   const [locationError, setLocationError] = useState('');
   const [isLoggingOut, setIsLoggingOut] = useState(false);
@@ -651,6 +650,7 @@ useEffect(() => {
 
   const openStopDirections = (stop) => {
     lastRouteLocationRef.current = null;
+    setRouteRequestId((current) => current + 1);
     setMapStopId(stop.orderId);
     setNavigationStartedStopId(null);
     setFullscreenMapStopId(stop.orderId);
@@ -1175,6 +1175,7 @@ useEffect(() => {
               stop={fullscreenStop}
               agentLocation={agentLocation}
               navigationStarted={navigationStarted}
+              routeRequestId={routeRequestId}
             />
             <div className="pointer-events-none absolute left-3 top-3 rounded-lg bg-white/95 px-3 py-2 text-[11px] font-bold text-slate-800 shadow-md">
               {navigationStarted ? (
@@ -1262,10 +1263,5 @@ useEffect(() => {
     </>
   );
 };
-        </footer>
-        </div>
-      );
-    })(), document.body)}
-    </>
   );
 };
