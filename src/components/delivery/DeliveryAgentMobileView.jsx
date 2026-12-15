@@ -65,7 +65,6 @@ const GoogleLiveNavigationMap = ({ stop, agentLocation, navigationStarted }) => 
   const directionsRendererRef = useRef(null);
   const previousRiderLocationRef = useRef(null);
   const lastRouteLocationRef = useRef(null);
-  const previousNavigationStartedRef = useRef(navigationStarted);
   const latestAgentLocationRef = useRef(agentLocation);
   latestAgentLocationRef.current = agentLocation;
   const [mapStatus, setMapStatus] = useState('Loading Google Maps...');
@@ -167,11 +166,6 @@ const initialLocation = currentLocation
     let cancelled = false;
     const googleMaps = window.google?.maps;
     if (!googleMaps || !mapRef.current || !directionsRendererRef.current) return undefined;
-
-    if (previousNavigationStartedRef.current !== navigationStarted) {
-      if (!navigationStarted) lastRouteLocationRef.current = null;
-      previousNavigationStartedRef.current = navigationStarted;
-    }
 
     const origin = agentLocation
       ? new googleMaps.LatLng(agentLocation.latitude, agentLocation.longitude)
@@ -656,6 +650,7 @@ useEffect(() => {
   };
 
   const openStopDirections = (stop) => {
+    lastRouteLocationRef.current = null;
     setMapStopId(stop.orderId);
     setNavigationStartedStopId(null);
     setFullscreenMapStopId(stop.orderId);
@@ -1261,6 +1256,13 @@ useEffect(() => {
               )}
             </div>
           </footer>
+        </div>
+      );
+    })(), document.body)}
+    </>
+  );
+};
+        </footer>
         </div>
       );
     })(), document.body)}
