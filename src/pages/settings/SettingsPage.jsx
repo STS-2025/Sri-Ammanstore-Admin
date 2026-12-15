@@ -501,7 +501,7 @@ export const SettingsPage = () => {
               </button>
             </div>
 
-            <div className="grid grid-cols-1 gap-4 md:grid-cols-2 hidden">
+            <div className="grid hidden grid-cols-1 gap-4 md:grid-cols-2">
               <div>
                 <label className="input-label">Store Hub Latitude</label>
                 <input
