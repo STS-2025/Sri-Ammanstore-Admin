@@ -99,12 +99,9 @@ const initialLocation = currentLocation
       mapRef.current = map;
 
       const riderIcon = {
-        path: googleMaps.SymbolPath.CIRCLE,
-        scale: 9,
-        fillColor: '#2563eb',
-        fillOpacity: 1,
-        strokeColor: '#ffffff',
-        strokeWeight: 4
+        url: `${import.meta.env.BASE_URL}delivery-rider-marker.svg`,
+        scaledSize: new googleMaps.Size(96, 96),
+        anchor: new googleMaps.Point(48, 96)
       };
       riderMarkerRef.current = new googleMaps.Marker({
         map,
