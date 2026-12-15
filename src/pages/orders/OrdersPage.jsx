@@ -722,6 +722,10 @@ const AdminOrdersPage = () => {
           loadData();
         }}
         onOpenPrint={(ord) => handleOpenPrint(ord, 'invoice')}
+        onMoveToDispatchBay={(ord) => {
+          setDetailModalOpen(false);
+          handleOpenDeliveryDispatch(ord);
+        }}
       />
 
       {/* Packing Station Workstation Modal */}

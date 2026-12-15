@@ -33,6 +33,7 @@ export const OrderDetailModal = ({
   order,
   onOrderUpdated,
   onOpenPrint,
+  onMoveToDispatchBay,
   isManualOrder = false,
   onToggleManualPayment,
   isManualPaymentUpdating = false
@@ -472,7 +473,13 @@ export const OrderDetailModal = ({
               {order.status === 'packed' && (
                 <button
                   disabled={isUpdating}
-                  onClick={() => handleAdvanceStatus('ready')}
+                  onClick={() => {
+                    if (onMoveToDispatchBay) {
+                      onMoveToDispatchBay(order);
+                    } else {
+                      handleAdvanceStatus('ready');
+                    }
+                  }}
                   className="btn-primary"
                 >
                   <Truck className="w-3.5 h-3.5" />
