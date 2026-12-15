@@ -1,11 +1,13 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
+import { useNavigate } from 'react-router-dom';
 import { 
   Truck, Phone, Navigation, CheckCircle2, XCircle, AlertTriangle, 
   Camera, KeyRound, IndianRupee, MapPin, Clock, ArrowLeft, RefreshCw,
-  FileCheck, ThumbsUp, ShieldCheck, X, Bike
+  FileCheck, ThumbsUp, ShieldCheck, X, Bike, LogOut
 } from 'lucide-react';
 import { useBusinessSettings } from '../../hooks/useBusinessSettings';
+import { useAuth } from '../../hooks/useAuth';
 import { prepareDeliveryOtpChallenge, verifyDeliveryOtp, markDeliveryStopReached, markDeliveryStopFailed } from '../../firebase/deliveryService';
 import { cancelDeliveryPhoneOtp, confirmDeliveryPhoneOtp, sendDeliveryPhoneOtp } from '../../firebase/deliveryPhoneAuthService';
 
@@ -263,6 +265,8 @@ export const DeliveryAgentMobileView = ({
   onCloseSimulation = null 
 }) => {
   const businessSettings = useBusinessSettings();
+  const { logout } = useAuth();
+  const navigate = useNavigate();
   const [selectedStopForAction, setSelectedStopForAction] = useState(null);
   const [actionType, setActionType] = useState(null); // 'deliver' | 'fail'
   const [mapStopId, setMapStopId] = useState(null);
@@ -270,6 +274,7 @@ export const DeliveryAgentMobileView = ({
   const [navigationStartedStopId, setNavigationStartedStopId] = useState(null);
   const [agentLocation, setAgentLocation] = useState(null);
   const [locationError, setLocationError] = useState('');
+  const [isLoggingOut, setIsLoggingOut] = useState(false);
   const lastMapLocationRef = useRef(null);
   const lastMapUpdateAtRef = useRef(0);
 
@@ -644,6 +649,20 @@ useEffect(() => {
     }
   };
 
+  const handleLogout = async () => {
+    if (isLoggingOut) return;
+    if (!window.confirm('Are you sure you want to sign out?')) return;
+
+    setIsLoggingOut(true);
+    try {
+      await logout();
+      navigate('/login', { replace: true });
+    } catch (error) {
+      alert(`Could not sign out: ${error.message}`);
+      setIsLoggingOut(false);
+    }
+  };
+
   return (
     <>
     <div className="delivery-rider-app mx-auto h-[100dvh] w-full max-w-md overflow-x-hidden overflow-y-auto bg-slate-100 pb-[calc(1rem+env(safe-area-inset-bottom))] shadow-2xl sm:border-x sm:border-slate-200">
@@ -671,11 +690,23 @@ useEffect(() => {
             </div>
           </div>
 
-          <div className="text-right shrink-0">
-            <span className="inline-block rounded-md border border-emerald-500/30 bg-emerald-500/20 px-2 py-0.5 text-[10px] font-bold uppercase text-emerald-300">
-              Rider Portal
-            </span>
-            <p className="mt-1 max-w-[140px] truncate text-[10px] text-slate-400">{businessSettings.storeAddress || `${businessSettings.storeName || 'Store'} Hub`}</p>
+          <div className="flex items-center gap-2 shrink-0">
+            <div className="text-right">
+              <span className="inline-block rounded-md border border-emerald-500/30 bg-emerald-500/20 px-2 py-0.5 text-[10px] font-bold uppercase text-emerald-300">
+                Rider Portal
+              </span>
+              <p className="mt-1 max-w-[100px] truncate text-[10px] text-slate-400">{businessSettings.storeAddress || `${businessSettings.storeName || 'Store'} Hub`}</p>
+            </div>
+            <button
+              type="button"
+              onClick={handleLogout}
+              disabled={isLoggingOut}
+              className="flex h-11 w-11 shrink-0 items-center justify-center rounded-xl border border-rose-500/30 bg-rose-500/15 text-rose-300 hover:bg-rose-500/25 disabled:opacity-50"
+              title="Sign out"
+              aria-label="Sign out"
+            >
+              <LogOut className="h-5 w-5" />
+            </button>
           </div>
         </div>
 
