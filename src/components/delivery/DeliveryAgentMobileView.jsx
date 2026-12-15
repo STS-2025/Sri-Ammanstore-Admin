@@ -649,7 +649,6 @@ useEffect(() => {
   };
 
   const openStopDirections = (stop) => {
-    lastRouteLocationRef.current = null;
     setRouteRequestId((current) => current + 1);
     setMapStopId(stop.orderId);
     setNavigationStartedStopId(null);
@@ -1261,7 +1260,5 @@ useEffect(() => {
       );
     })(), document.body)}
     </>
-  );
-};
   );
 };
