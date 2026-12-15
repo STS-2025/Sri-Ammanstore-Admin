@@ -63,6 +63,8 @@ const GoogleLiveNavigationMap = ({ stop, agentLocation, navigationStarted }) => 
   const directionsRendererRef = useRef(null);
   const previousRiderLocationRef = useRef(null);
   const lastRouteLocationRef = useRef(null);
+  const latestAgentLocationRef = useRef(agentLocation);
+  latestAgentLocationRef.current = agentLocation;
   const [mapStatus, setMapStatus] = useState('Loading Google Maps...');
 
   useEffect(() => {
@@ -72,9 +74,18 @@ const GoogleLiveNavigationMap = ({ stop, agentLocation, navigationStarted }) => 
     loadGoogleMaps(apiKey).then((googleMaps) => {
       if (cancelled || !containerRef.current) return;
 
-      const initialLocation = agentLocation
+     /* const initialLocation = agentLocation
         ? { lat: agentLocation.latitude, lng: agentLocation.longitude }
-        : { lat: 11.0168, lng: 76.9558 };
+        : { lat: 11.0168, lng: 76.9558 };*/
+
+        const currentLocation = latestAgentLocationRef.current;
+
+const initialLocation = currentLocation
+  ? {
+      lat: currentLocation.latitude,
+      lng: currentLocation.longitude
+    }
+  : { lat: 11.0168, lng: 76.9558 };
 
       const map = new googleMaps.Map(containerRef.current, {
         center: initialLocation,
@@ -239,8 +250,8 @@ const GoogleLiveNavigationMap = ({ stop, agentLocation, navigationStarted }) => 
   }, [stop.orderId, stop.fullAddress, stop.address, agentLocation, navigationStarted]);
 
   return (
-    <div className="relative h-full w-full">
-      <div ref={containerRef} className="h-full w-full" aria-label="Google live delivery navigation map" />
+    <div className="relative w-full h-full">
+      <div ref={containerRef} className="w-full h-full" aria-label="Google live delivery navigation map" />
       <div className="pointer-events-none absolute right-3 top-3 max-w-[220px] rounded-xl bg-slate-900/90 px-3 py-2 text-right text-[11px] font-bold text-white shadow-lg">
         {mapStatus}
       </div>
@@ -265,7 +276,7 @@ export const DeliveryAgentMobileView = ({
   const lastMapLocationRef = useRef(null);
   const lastMapUpdateAtRef = useRef(0);
 
-  useEffect(() => {
+ /* useEffect(() => {
     if (!mapStopId) {
       setAgentLocation(null);
       setLocationError('');
@@ -308,7 +319,186 @@ export const DeliveryAgentMobileView = ({
     );
 
     return () => navigator.geolocation.clearWatch(watchId);
-  }, [mapStopId]);
+  }, [mapStopId]);*/
+
+  
+useEffect(() => {
+  if (!mapStopId) {
+    setAgentLocation(null);
+    setLocationError('');
+    lastMapLocationRef.current = null;
+    lastMapUpdateAtRef.current = 0;
+    return undefined;
+  }
+
+  if (!navigator.geolocation) {
+    setLocationError('GPS location is not supported by this browser.');
+    return undefined;
+  }
+
+  setAgentLocation(null);
+  setLocationError('');
+
+  lastMapLocationRef.current = null;
+  lastMapUpdateAtRef.current = 0;
+
+  let active = true;
+
+  const MAX_ACCURACY = 100; // meters
+  const MIN_MOVEMENT = 10; // meters
+  const UPDATE_INTERVAL = 5000; // milliseconds
+  const MAX_SPEED = 45; // meters per second
+
+  const toRadians = (value) => value * Math.PI / 180;
+
+  const calculateDistance = (a, b) => {
+    const R = 6371000;
+
+    const lat1 = toRadians(a.latitude);
+    const lat2 = toRadians(b.latitude);
+
+    const dLat = lat2 - lat1;
+    const dLng = toRadians(b.longitude - a.longitude);
+
+    const h =
+      Math.sin(dLat / 2) ** 2 +
+      Math.cos(lat1) *
+      Math.cos(lat2) *
+      Math.sin(dLng / 2) ** 2;
+
+    return R * 2 * Math.atan2(
+      Math.sqrt(h),
+      Math.sqrt(1 - h)
+    );
+  };
+
+  const watchId = navigator.geolocation.watchPosition(
+    (position) => {
+      if (!active) return;
+
+      const {
+        latitude,
+        longitude,
+        accuracy,
+        speed
+      } = position.coords;
+
+      // Validate coordinates
+      if (
+        !Number.isFinite(latitude) ||
+        !Number.isFinite(longitude) ||
+        latitude < -90 ||
+        latitude > 90 ||
+        longitude < -180 ||
+        longitude > 180 ||
+        (latitude === 0 && longitude === 0)
+      ) {
+        return;
+      }
+
+      // Ignore inaccurate GPS readings
+      if (
+        !Number.isFinite(accuracy) ||
+        accuracy > MAX_ACCURACY
+      ) {
+        setLocationError(
+          `Weak GPS signal. Accuracy: ${Math.round(accuracy || 0)}m. Waiting for better signal.`
+        );
+        return;
+      }
+
+      const nextLocation = {
+        latitude,
+        longitude,
+        accuracy,
+        timestamp: position.timestamp
+      };
+
+      const previousLocation = lastMapLocationRef.current;
+      const now = Date.now();
+
+      if (previousLocation) {
+        const distance = calculateDistance(
+          previousLocation,
+          nextLocation
+        );
+
+        const elapsedSeconds = Math.max(
+          1,
+          (now - lastMapUpdateAtRef.current) / 1000
+        );
+
+        // Reject unrealistic GPS jumps
+        const allowedDistance =
+          Math.max(
+            150,
+            elapsedSeconds * MAX_SPEED +
+            accuracy +
+            previousLocation.accuracy
+          );
+
+        if (distance > allowedDistance) {
+          setLocationError(
+            'GPS position jumped unexpectedly. Waiting for a stable reading.'
+          );
+          return;
+        }
+
+        // Ignore inconsistent GPS speed readings
+        if (
+          Number.isFinite(speed) &&
+          speed > MAX_SPEED
+        ) {
+          return;
+        }
+
+        // Update only when movement or time threshold is reached
+        if (
+          distance < MIN_MOVEMENT &&
+          now - lastMapUpdateAtRef.current < UPDATE_INTERVAL
+        ) {
+          return;
+        }
+      }
+
+      lastMapLocationRef.current = nextLocation;
+      lastMapUpdateAtRef.current = now;
+
+      setAgentLocation(nextLocation);
+      setLocationError('');
+    },
+
+    (error) => {
+      if (!active) return;
+
+      if (error.code === error.PERMISSION_DENIED) {
+        setLocationError(
+          'Location permission denied. Please allow GPS access.'
+        );
+      } else if (error.code === error.POSITION_UNAVAILABLE) {
+        setLocationError(
+          'GPS position unavailable. Check your device location settings.'
+        );
+      } else {
+        setLocationError(
+          'GPS timeout. Waiting for a new location.'
+        );
+      }
+    },
+
+    {
+      enableHighAccuracy: true,
+      maximumAge: 0,
+      timeout: 20000
+    }
+  );
+
+  return () => {
+    active = false;
+    navigator.geolocation.clearWatch(watchId);
+  };
+}, [mapStopId]);
+
 
   useEffect(() => {
     if (!fullscreenMapStopId) return undefined;
