@@ -24,6 +24,14 @@ const parseWeightFromName = (value) => {
   return match ? parseWeightKg(match[1], match[2]) : null;
 };
 
+const parseEmbeddedWeight = (value) => {
+  if (value === null || value === undefined || value === '') return null;
+  const normalized = String(value).trim();
+  const compactMatch = normalized.match(/(-?\d+(?:\.\d+)?)\s*(kg|kgs|kilograms?|g|gm|gms|grams?|mg|milligrams?|ml|millilit(?:er|re)s?|l|lt|lit(?:er|re)s?)/i);
+  if (!compactMatch) return null;
+  return parseWeightKg(compactMatch[1], compactMatch[2]);
+};
+
 const getOrderPhone = (order) => {
   const address = order.deliveryAddress || order.shippingAddress || order.address || {};
   const directPhone = order.customerPhone || order.phone || order.customerMobile || order.phoneNumber || order.mobileNumber ||
@@ -65,12 +73,13 @@ const getOrderWeight = (order, products) => {
     const sku = item.sku || item.variantSku || item.variant?.sku || item.variantDetails?.sku;
     const barcode = item.barcode || item.variantBarcode || item.variant?.barcode || item.variantDetails?.barcode;
     const variantName = item.variantName || item.packSize || item.weightName || item.variant?.name || item.variantDetails?.name || '';
-    const variant = variants.find((candidate) =>
+    const matchedVariant = variants.find((candidate) =>
       (variantId && String(candidate.id) === String(variantId)) ||
       (sku && candidate.sku === sku) ||
       (barcode && candidate.barcode === barcode) ||
       (variantName && candidate.name?.trim().toLowerCase() === String(variantName).trim().toLowerCase())
     );
+    const variant = matchedVariant || (variants.length === 1 ? variants[0] : null);
 
     const unitWeightKg =
       parseWeightKg(item.weightKg, item.weightUnit || 'kg') ??
@@ -78,6 +87,14 @@ const getOrderWeight = (order, products) => {
       parseWeightKg(item.unitSize, item.unit || item.weightUnit) ??
       parseWeightKg(variant?.weight, variant?.weightUnit || variant?.unit) ??
       parseWeightKg(item.variant?.weight ?? item.variantDetails?.weight, item.variant?.weightUnit || item.variant?.unit || item.variantDetails?.weightUnit || item.variantDetails?.unit) ??
+      parseEmbeddedWeight(item.variantName) ??
+      parseEmbeddedWeight(item.packSize) ??
+      parseEmbeddedWeight(item.weightName) ??
+      parseEmbeddedWeight(item.variant?.name) ??
+      parseEmbeddedWeight(item.variantDetails?.name) ??
+      parseEmbeddedWeight(variant?.name) ??
+      parseEmbeddedWeight(variant?.unit) ??
+      parseEmbeddedWeight(variant?.unitSize) ??
       parseWeightFromName(variantName) ??
       parseWeightFromName(variant?.name) ??
       parseWeightFromName(item.productName || item.productTitle || item.name || product?.name) ??

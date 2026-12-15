@@ -65,6 +65,7 @@ const GoogleLiveNavigationMap = ({ stop, agentLocation, navigationStarted }) => 
   const directionsRendererRef = useRef(null);
   const previousRiderLocationRef = useRef(null);
   const lastRouteLocationRef = useRef(null);
+  const previousNavigationStartedRef = useRef(navigationStarted);
   const latestAgentLocationRef = useRef(agentLocation);
   latestAgentLocationRef.current = agentLocation;
   const [mapStatus, setMapStatus] = useState('Loading Google Maps...');
@@ -166,6 +167,11 @@ const initialLocation = currentLocation
     let cancelled = false;
     const googleMaps = window.google?.maps;
     if (!googleMaps || !mapRef.current || !directionsRendererRef.current) return undefined;
+
+    if (previousNavigationStartedRef.current !== navigationStarted) {
+      if (!navigationStarted) lastRouteLocationRef.current = null;
+      previousNavigationStartedRef.current = navigationStarted;
+    }
 
     const origin = agentLocation
       ? new googleMaps.LatLng(agentLocation.latitude, agentLocation.longitude)
@@ -649,6 +655,12 @@ useEffect(() => {
     }
   };
 
+  const openStopDirections = (stop) => {
+    setMapStopId(stop.orderId);
+    setNavigationStartedStopId(null);
+    setFullscreenMapStopId(stop.orderId);
+  };
+
   const handleLogout = async () => {
     if (isLoggingOut) return;
     if (!window.confirm('Are you sure you want to sign out?')) return;
@@ -815,11 +827,7 @@ useEffect(() => {
                       <div className="mt-2.5 grid grid-cols-[minmax(0,1fr)_auto] items-center gap-2 rounded-xl bg-slate-50 p-2.5">
                         <button
                           type="button"
-                          onClick={() => {
-                            setMapStopId(stop.orderId);
-                            setNavigationStartedStopId(null);
-                            setFullscreenMapStopId(stop.orderId);
-                          }}
+                          onClick={() => openStopDirections(stop)}
                           className="flex items-center min-w-0 gap-2 text-xs text-left text-slate-600"
                           aria-label={`Open directions to ${fullAddress}`}
                         >
@@ -875,10 +883,7 @@ useEffect(() => {
                           <>
                             <button
                               type="button"
-                              onClick={() => {
-                                setMapStopId(stop.orderId);
-                                setFullscreenMapStopId(stop.orderId);
-                              }}
+                              onClick={() => openStopDirections(stop)}
                               className="flex min-h-11 items-center justify-center gap-2 rounded-xl bg-blue-50 px-3 py-2.5 text-xs font-bold text-blue-700"
                             >
                               <Navigation className="w-4 h-4 text-blue-600" />
@@ -1161,6 +1166,7 @@ useEffect(() => {
               onClick={() => {
                 setFullscreenMapStopId(null);
                 setNavigationStartedStopId(null);
+                setMapStopId(null);
               }}
               className="flex h-11 shrink-0 items-center gap-1.5 rounded-xl bg-slate-700 px-3 text-xs font-bold text-white hover:bg-slate-600"
               aria-label="Close full screen map"

@@ -66,10 +66,21 @@ const normalizeProductVariants = (item) => {
   return rawVariants.map((variant, index) => {
     const sellingPrice = Number(variant.sellingPrice ?? variant.price ?? variant.offerPrice ?? item.sellingPrice ?? item.price ?? 0);
     const mrp = Number(variant.mrp ?? variant.originalPrice ?? item.mrp ?? item.price ?? sellingPrice);
+    const weightText = variant.name || variant.weightName || variant.packSize || variant.unitSize || variant.unit || item.unit || item.weight || '';
+    const weightMatch = String(weightText).match(/(\d+(?:\.\d+)?)\s*(kg|kgs|kilograms?|g|gm|gms|grams?|mg|milligrams?|ml|millilit(?:er|re)s?|l|lt|lit(?:er|re)s?|pcs?|pieces?|pack|packs)/i);
+    const parsedWeight = Number(variant.weight);
+    const unit = String(variant.weightUnit || variant.unit || weightMatch?.[2] || '').trim();
+    const weight = Number.isFinite(parsedWeight) && parsedWeight > 0
+      ? parsedWeight
+      : weightMatch && !/pcs?|pieces?|pack|packs/i.test(weightMatch[2])
+        ? Number(weightMatch[1])
+        : 0;
     return {
       ...variant,
       id: variant.id || `var-${item.id}-${index}`,
-      name: variant.name || variant.weight || variant.unit || '1 pkg',
+      name: variant.name || variant.weightName || variant.packSize || variant.weight || variant.unit || '1 pkg',
+      weight: weight > 0 ? weight : undefined,
+      weightUnit: unit || undefined,
       sellingPrice,
       price: sellingPrice,
       mrp: mrp >= sellingPrice ? mrp : sellingPrice,
