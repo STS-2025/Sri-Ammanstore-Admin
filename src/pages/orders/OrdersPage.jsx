@@ -27,7 +27,7 @@ import { PrintableDocumentsModal } from '../../components/orders/PrintableDocume
 import { DeliveryBatchModal } from '../../components/delivery/DeliveryBatchModal';
 import { PermissionGuard } from '../../components/auth/PermissionGuard';
 import { PERMISSIONS } from '../../utils/permissions';
-import { getAllOrders, subscribeToOrder, updateOrderStatus, clearAllOrdersAndResetSequence } from '../../firebase/orderService';
+import { getAllOrders, subscribeToOrders, subscribeToOrder, updateOrderStatus, clearAllOrdersAndResetSequence } from '../../firebase/orderService';
 import { createDeliveryBatch, getAllDeliveryAgents, getAllDeliveryBatches } from '../../firebase/deliveryService';
 import { formatCurrency, formatDateTime } from '../../utils/formatters';
 import { useNotification } from '../../context/NotificationContext';
@@ -88,7 +88,17 @@ const AdminOrdersPage = () => {
   };
 
   useEffect(() => {
-    loadData();
+    setLoading(true);
+    return subscribeToOrders(
+      (data) => {
+        setOrders(data);
+        setLoading(false);
+      },
+      (error) => {
+        setLoading(false);
+        notify.error('Failed to subscribe to orders', error.message);
+      }
+    );
   }, []);
 
   useEffect(() => {

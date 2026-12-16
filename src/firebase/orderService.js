@@ -277,6 +277,25 @@ export const getAllOrders = async ({ manualOnly = false } = {}) => {
   }
 };
 
+export const subscribeToOrders = (onOrdersUpdated, onError) => {
+  if (!isFirebaseConfigured) {
+    getAllOrders().then(onOrdersUpdated).catch(onError);
+    return () => {};
+  }
+
+  return onSnapshot(
+    collection(db, COLLECTIONS.ORDERS),
+    (snapshot) => {
+      const orders = snapshot.docs
+        .map((orderDoc) => normalizeOrder({ ...orderDoc.data(), id: orderDoc.id }))
+        .sort((a, b) => new Date(b.createdAt) - new Date(a.createdAt));
+      saveStoredOrders(orders);
+      onOrdersUpdated(orders);
+    },
+    onError
+  );
+};
+
 /** Retrieve status-history records for one online order. */
 export const getOrderAuditHistory = async (orderId) => {
   if (!orderId) return [];

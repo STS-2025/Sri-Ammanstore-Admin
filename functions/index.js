@@ -531,7 +531,18 @@ exports.verifyDeliveryOtp = onCall(async (request) => {
       deliveredAt,
       deliveryOtpVerified: true,
       timeline: [...(orderSnapshotData.timeline || []), deliveredTimelineEntry],
-      ...(stop.paymentMethod === 'COD' ? { codAmountCollected: codCollectedAmount } : {}),
+      ...(stop.paymentMethod === 'COD' ? {
+        codAmountCollected: codCollectedAmount,
+        codCollected: codCollectedAmount,
+        paymentStatus: codCollectedAmount >= Number(stop.codAmount || orderSnapshotData.totalAmount || codCollectedAmount)
+          ? 'paid'
+          : 'partial',
+        amountPaid: codCollectedAmount,
+        balanceDue: Math.max(
+          0,
+          Number(stop.codAmount || orderSnapshotData.totalAmount || codCollectedAmount) - codCollectedAmount
+        )
+      } : {}),
       ...(request.data?.proofPhotoUrl ? { proofOfDeliveryUrl: String(request.data.proofPhotoUrl) } : {}),
       updatedAt: new Date(now)
     }, { merge: true });
