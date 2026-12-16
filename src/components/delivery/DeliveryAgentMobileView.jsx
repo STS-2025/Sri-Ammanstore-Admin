@@ -666,7 +666,6 @@ useEffect(() => {
   const [otpError, setOtpError] = useState('');
   const [codAmountCollected, setCodAmountCollected] = useState('');
   const [proofPhotoUrl, setProofPhotoUrl] = useState('');
-  const [signatureCaptured, setSignatureCaptured] = useState(false);
 
   // Failure form state
   const [failureReason, setFailureReason] = useState('Customer unavailable');
@@ -724,7 +723,6 @@ useEffect(() => {
     setOtpError('');
     setCodAmountCollected(stop.paymentMethod === 'COD' ? stop.codAmount : '');
     setProofPhotoUrl('https://images.unsplash.com/photo-1549465220-1a8b9238cd48?auto=format&fit=crop&w=400&q=80');
-    setSignatureCaptured(false);
   };
 
   const handleOpenFailModal = (stop) => {
@@ -999,7 +997,7 @@ useEffect(() => {
                     <div className="mt-3 p-2.5 bg-emerald-100/70 border border-emerald-300 rounded-xl flex items-center justify-between text-xs text-emerald-900 font-semibold">
                       <span className="flex items-center gap-1.5">
                         <CheckCircle2 className="w-4 h-4 text-emerald-700" />
-                        Handover Completed
+                        {stop.otpVerified ? 'Doorstep Handover Verified' : 'Handover Completed'}
                       </span>
                       <span className="text-[11px] text-emerald-700">
                         {new Date(stop.deliveredAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}
@@ -1177,23 +1175,18 @@ useEffect(() => {
               {otpError && <p className="text-xs font-medium text-rose-700" role="alert">{otpError}</p>}
               {otpSent && <p className="text-[11px] text-slate-500">Ask the customer for the code. It expires after 10 minutes.</p>}
 
-              {/* Proof of Delivery / Signature Toggle */}
-              <div className="flex items-center justify-between p-3 border bg-slate-50 border-slate-200 rounded-xl">
+              <div className="flex items-center justify-between gap-3 p-3 border bg-slate-50 border-slate-200 rounded-xl">
                 <div className="flex items-center gap-2">
                   <FileCheck className="w-4 h-4 text-emerald-600" />
                   <span className="text-xs font-semibold text-slate-700">Doorstep Handover Verified</span>
                 </div>
-                <button
-                  type="button"
-                  onClick={() => setSignatureCaptured(!signatureCaptured)}
-                  className={`px-3 py-1 text-xs font-bold rounded-lg border transition-colors ${
-                    signatureCaptured
-                      ? 'bg-emerald-600 text-white border-emerald-700'
-                      : 'bg-white text-slate-700 border-slate-300'
-                  }`}
-                >
-                  {signatureCaptured ? '✓ Verified' : 'Tap to Verify'}
-                </button>
+                <span className="text-right text-[10px] font-semibold text-slate-500">
+                  {otpVerifying
+                    ? 'Verifying customer OTP…'
+                    : otpSent
+                    ? 'Pending OTP verification'
+                    : 'Verified automatically after OTP'}
+                </span>
               </div>
             </div>
 
