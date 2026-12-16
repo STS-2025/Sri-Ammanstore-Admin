@@ -62,19 +62,28 @@ const GoogleLiveNavigationMap = ({ stop, agentLocation, navigationStarted, route
   const mapRef = useRef(null);
   const riderOverlayRef = useRef(null);
   const destinationMarkerRef = useRef(null);
-  const directionsRendererRef = useRef(null);
-  const previousRiderLocationRef = useRef(null);
+  const routeClassRef = useRef(null);
+  const routePolylinesRef = useRef([]);
+  const routeRequestSequenceRef = useRef(0);
   const lastRouteLocationRef = useRef(null);
+  const lastRouteRequestedAtRef = useRef(0);
+  const lastRouteModeRef = useRef(null);
+  const lastRouteStopKeyRef = useRef(null);
+  const lastRouteRequestIdRef = useRef(routeRequestId);
+  const destinationCacheRef = useRef(null);
   const latestAgentLocationRef = useRef(agentLocation);
   latestAgentLocationRef.current = agentLocation;
   const [mapStatus, setMapStatus] = useState('Loading Google Maps...');
+  const [mapReady, setMapReady] = useState(false);
 
   useEffect(() => {
     let cancelled = false;
     const apiKey = import.meta.env.VITE_GOOGLE_MAPS_API_KEY;
 
-    loadGoogleMaps(apiKey).then((googleMaps) => {
+    loadGoogleMaps(apiKey).then(async (googleMaps) => {
+      const { Route } = await googleMaps.importLibrary('routes');
       if (cancelled || !containerRef.current) return;
+      routeClassRef.current = Route;
 
      /* const initialLocation = agentLocation
         ? { lat: agentLocation.latitude, lng: agentLocation.longitude }
@@ -163,16 +172,6 @@ const initialLocation = currentLocation
       );
       riderOverlayRef.current.setMap(map);
 
-      directionsRendererRef.current = new googleMaps.DirectionsRenderer({
-        map,
-        suppressMarkers: true,
-        polylineOptions: {
-          strokeColor: '#2563eb',
-          strokeOpacity: 0.95,
-          strokeWeight: 7
-        }
-      });
-
       destinationMarkerRef.current = new googleMaps.Marker({
         map,
         position: initialLocation,
@@ -181,12 +180,17 @@ const initialLocation = currentLocation
       });
 
       setMapStatus(navigationStarted ? 'Calculating live route...' : 'Preparing route preview...');
+      setMapReady(true);
     }).catch((error) => {
       if (!cancelled) setMapStatus(error.message || 'Google Maps unavailable.');
     });
 
     return () => {
       cancelled = true;
+      routeRequestSequenceRef.current += 1;
+      riderOverlayRef.current?.setMap(null);
+      destinationMarkerRef.current?.setMap(null);
+      routePolylinesRef.current.forEach((polyline) => polyline.setMap(null));
     };
   }, []);
 
@@ -199,8 +203,6 @@ const initialLocation = currentLocation
       agentLocation.latitude,
       agentLocation.longitude
     );
-    const previousPosition = previousRiderLocationRef.current;
-    previousRiderLocationRef.current = nextPosition;
 
     riderOverlayRef.current.setPosition(nextPosition);
     riderOverlayRef.current.setHeading(
@@ -218,7 +220,8 @@ const initialLocation = currentLocation
   useEffect(() => {
     let cancelled = false;
     const googleMaps = window.google?.maps;
-    if (!googleMaps || !mapRef.current || !directionsRendererRef.current) return undefined;
+    const Route = routeClassRef.current;
+    if (!mapReady || !googleMaps || !mapRef.current || !Route) return undefined;
 
     const origin = agentLocation
       ? new googleMaps.LatLng(agentLocation.latitude, agentLocation.longitude)
@@ -235,69 +238,146 @@ const initialLocation = currentLocation
       && storedLat !== 0
       && storedLng !== 0;
 
-    const showDestination = (destination) => {
-      if (cancelled) return;
-      destinationMarkerRef.current?.setPosition(destination);
-      destinationMarkerRef.current?.setVisible(true);
+    const getDestination = () => {
+      if (hasStoredCoordinates) {
+        return Promise.resolve(new googleMaps.LatLng(storedLat, storedLng));
+      }
 
-      const movedSinceLastRoute = lastRouteLocationRef.current
-        ? googleMaps.geometry.spherical.computeDistanceBetween(lastRouteLocationRef.current, origin)
-        : Number.POSITIVE_INFINITY;
+      const address = getFullDeliveryAddress(stop);
+      const cacheKey = `${stop.orderId || ''}|${address}`;
+      if (destinationCacheRef.current?.cacheKey === cacheKey) {
+        return destinationCacheRef.current.promise;
+      }
 
-      if (navigationStarted && movedSinceLastRoute < 100 && lastRouteLocationRef.current) return;
+      setMapStatus('Finding customer address...');
+      const promise = new Promise((resolve, reject) => {
+        new googleMaps.Geocoder().geocode({ address }, (results, status) => {
+          if (status !== googleMaps.GeocoderStatus.OK || !results?.length) {
+            reject(new Error('Customer address could not be located.'));
+            return;
+          }
+          resolve(results[0].geometry.location);
+        });
+      }).catch((error) => {
+        if (destinationCacheRef.current?.cacheKey === cacheKey) {
+          destinationCacheRef.current = null;
+        }
+        throw error;
+      });
+      destinationCacheRef.current = { cacheKey, promise };
+      return promise;
+    };
 
-      lastRouteLocationRef.current = origin;
-      setMapStatus(navigationStarted ? 'Calculating live route...' : 'Calculating route preview...');
-
-      const directionsService = new googleMaps.DirectionsService();
-      directionsService.route({
-        origin,
-        destination,
-        travelMode: googleMaps.TravelMode.DRIVING,
-        provideRouteAlternatives: false
-      }, (result, status) => {
+    const updateRoute = async () => {
+      let activeRequestId = null;
+      try {
+        const destination = await getDestination();
         if (cancelled) return;
-        if (status !== googleMaps.DirectionsStatus.OK) {
+
+        destinationMarkerRef.current?.setPosition(destination);
+        destinationMarkerRef.current?.setVisible(true);
+
+        const movedSinceLastRoute = lastRouteLocationRef.current
+          ? googleMaps.geometry.spherical.computeDistanceBetween(lastRouteLocationRef.current, origin)
+          : Number.POSITIVE_INFINITY;
+
+        const now = Date.now();
+        const elapsedSinceRoute = now - lastRouteRequestedAtRef.current;
+        const navigationModeChanged = lastRouteModeRef.current !== navigationStarted;
+        const stopKey = JSON.stringify([
+          stop.orderId || '',
+          getFullDeliveryAddress(stop),
+          storedLat,
+          storedLng
+        ]);
+        const stopChanged = lastRouteStopKeyRef.current !== stopKey;
+        const requestManuallyRefreshed = lastRouteRequestIdRef.current !== routeRequestId;
+        lastRouteRequestIdRef.current = routeRequestId;
+        const shouldUpdateRoute = !lastRouteLocationRef.current
+          || navigationModeChanged
+          || stopChanged
+          || requestManuallyRefreshed
+          || (movedSinceLastRoute >= 100 && elapsedSinceRoute >= 10000)
+          || (navigationStarted && elapsedSinceRoute >= 30000);
+
+        if (!shouldUpdateRoute) return;
+
+        lastRouteLocationRef.current = origin;
+        lastRouteRequestedAtRef.current = now;
+        lastRouteModeRef.current = navigationStarted;
+        lastRouteStopKeyRef.current = stopKey;
+        activeRequestId = ++routeRequestSequenceRef.current;
+        setMapStatus(navigationStarted ? 'Updating live route...' : 'Updating route preview...');
+
+        const { routes } = await Route.computeRoutes({
+          origin,
+          destination,
+          travelMode: 'TWO_WHEELER',
+          routingPreference: 'TRAFFIC_AWARE',
+          polylineQuality: 'HIGH_QUALITY',
+          region: 'IN',
+          fields: ['path', 'distanceMeters', 'durationMillis', 'localizedValues']
+        });
+        if (activeRequestId !== routeRequestSequenceRef.current) return;
+
+        const route = routes?.[0];
+        if (!route) {
           setMapStatus('Google Maps could not calculate this route.');
           return;
         }
 
-        directionsRendererRef.current.setDirections(result);
-        const route = result.routes?.[0];
-        const leg = route?.legs?.[0];
-        if (leg) setMapStatus(`${leg.distance?.text || ''} • ${leg.duration?.text || ''}`);
+        const newPolylines = route.createPolylines();
+        newPolylines.forEach((polyline) => {
+          polyline.setOptions({
+            strokeColor: '#2563eb',
+            strokeOpacity: 0.95,
+            strokeWeight: 7
+          });
+          polyline.setMap(mapRef.current);
+        });
+        routePolylinesRef.current.forEach((polyline) => polyline.setMap(null));
+        routePolylinesRef.current = newPolylines;
+
+        const distanceText = route.localizedValues?.distance?.text
+          || `${(route.distanceMeters / 1000).toFixed(1)} km`;
+        const durationText = route.localizedValues?.duration?.text
+          || `${Math.ceil(route.durationMillis / 60000)} min`;
+        setMapStatus(`${distanceText} • ${durationText}`);
 
         if (navigationStarted) {
           mapRef.current?.setZoom(17);
           mapRef.current?.panTo(origin);
-        } else {
-          const bounds = new googleMaps.LatLngBounds();
-          bounds.extend(origin);
-          bounds.extend(destination);
-          mapRef.current?.fitBounds(bounds, 48);
+        } else if (route.viewport) {
+          mapRef.current?.fitBounds(route.viewport, 48);
         }
-      });
+      } catch (error) {
+        if (!cancelled || activeRequestId === routeRequestSequenceRef.current) {
+          setMapStatus(error.message || 'Google Maps could not calculate this route.');
+        }
+      }
     };
 
-    if (hasStoredCoordinates) {
-      showDestination(new googleMaps.LatLng(storedLat, storedLng));
-    } else {
-      setMapStatus('Finding customer address...');
-      const geocoder = new googleMaps.Geocoder();
-      geocoder.geocode({ address: getFullDeliveryAddress(stop) }, (results, status) => {
-        if (cancelled) return;
-        if (status !== googleMaps.GeocoderStatus.OK || !results?.length) {
-          setMapStatus('Customer address could not be located.');
-          return;
-        }
-        showDestination(results[0].geometry.location);
-      });
-    }
+    updateRoute();
 
     return () => {
       cancelled = true;
     };
-  }, [stop.orderId, stop.fullAddress, stop.address, agentLocation, navigationStarted, routeRequestId]);
+  }, [
+    mapReady,
+    stop.orderId,
+    getFullDeliveryAddress(stop),
+    stop.lat,
+    stop.lng,
+    stop.latitude,
+    stop.longitude,
+    stop.location?.lat,
+    stop.location?.lng,
+    stop.location?.latitude,
+    stop.location?.longitude,
+    agentLocation,
+    navigationStarted,
+    routeRequestId
+  ]);
 
   return (
     <div className="relative w-full h-full">
@@ -426,6 +506,16 @@ useEffect(() => {
     );
   };
 
+  const calculateBearing = (a, b) => {
+    const lat1 = toRadians(a.latitude);
+    const lat2 = toRadians(b.latitude);
+    const dLng = toRadians(b.longitude - a.longitude);
+    const y = Math.sin(dLng) * Math.cos(lat2);
+    const x = Math.cos(lat1) * Math.sin(lat2)
+      - Math.sin(lat1) * Math.cos(lat2) * Math.cos(dLng);
+    return (Math.atan2(y, x) * 180 / Math.PI + 360) % 360;
+  };
+
   const watchId = navigator.geolocation.watchPosition(
     (position) => {
       if (!active) return;
@@ -478,6 +568,9 @@ useEffect(() => {
           previousLocation,
           nextLocation
         );
+        if (!Number.isFinite(nextLocation.heading)) {
+          nextLocation.heading = calculateBearing(previousLocation, nextLocation);
+        }
 
         const elapsedSeconds = Math.max(
           1,
