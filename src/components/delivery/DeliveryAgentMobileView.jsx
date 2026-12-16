@@ -60,7 +60,7 @@ const loadGoogleMaps = (apiKey) => {
 const GoogleLiveNavigationMap = ({ stop, agentLocation, navigationStarted, routeRequestId }) => {
   const containerRef = useRef(null);
   const mapRef = useRef(null);
-  const riderMarkerRef = useRef(null);
+  const riderOverlayRef = useRef(null);
   const destinationMarkerRef = useRef(null);
   const directionsRendererRef = useRef(null);
   const previousRiderLocationRef = useRef(null);
@@ -100,18 +100,68 @@ const initialLocation = currentLocation
       });
       mapRef.current = map;
 
-      const riderIcon = {
-        url: `${import.meta.env.BASE_URL}delivery-rider-marker.svg`,
-        scaledSize: new googleMaps.Size(96, 96),
-        anchor: new googleMaps.Point(48, 96)
-      };
-      riderMarkerRef.current = new googleMaps.Marker({
-        map,
-        position: initialLocation,
-        icon: riderIcon,
-        zIndex: 1000,
-        title: 'Delivery agent live location'
-      });
+      class RiderOverlay extends googleMaps.OverlayView {
+        constructor(position, heading) {
+          super();
+          this.position = position;
+          this.heading = heading;
+          this.element = null;
+          this.image = null;
+        }
+
+        onAdd() {
+          this.element = document.createElement('div');
+          this.element.style.position = 'absolute';
+          this.element.style.width = '64px';
+          this.element.style.height = '64px';
+          this.element.style.pointerEvents = 'none';
+          this.element.title = 'Delivery agent live location';
+
+          this.image = document.createElement('img');
+          this.image.src = `${import.meta.env.BASE_URL}delivery-rider.svg`;
+          this.image.alt = '';
+          this.image.width = 64;
+          this.image.height = 64;
+          this.image.style.display = 'block';
+          this.image.style.transition = 'transform 300ms linear';
+          this.element.appendChild(this.image);
+          this.getPanes().overlayLayer.appendChild(this.element);
+        }
+
+        draw() {
+          if (!this.element || !this.image) return;
+          const point = this.getProjection().fromLatLngToDivPixel(this.position);
+          if (!point) return;
+
+          this.element.style.transform = `translate(${point.x - 32}px, ${point.y - 32}px)`;
+          this.image.style.transform = `rotate(${this.heading}deg)`;
+        }
+
+        onRemove() {
+          this.element?.remove();
+          this.element = null;
+          this.image = null;
+        }
+
+        setPosition(position) {
+          this.position = position;
+          this.draw();
+        }
+
+        setHeading(heading) {
+          this.heading = heading;
+          this.draw();
+        }
+      }
+
+      const currentHeading = Number.isFinite(currentLocation?.heading)
+        ? currentLocation.heading
+        : 0;
+      riderOverlayRef.current = new RiderOverlay(
+        new googleMaps.LatLng(initialLocation),
+        currentHeading
+      );
+      riderOverlayRef.current.setMap(map);
 
       directionsRendererRef.current = new googleMaps.DirectionsRenderer({
         map,
@@ -141,7 +191,7 @@ const initialLocation = currentLocation
   }, []);
 
   useEffect(() => {
-    if (!agentLocation || !riderMarkerRef.current) return;
+    if (!agentLocation || !riderOverlayRef.current) return;
     const googleMaps = window.google?.maps;
     if (!googleMaps) return;
 
@@ -152,7 +202,10 @@ const initialLocation = currentLocation
     const previousPosition = previousRiderLocationRef.current;
     previousRiderLocationRef.current = nextPosition;
 
-    riderMarkerRef.current.setPosition(nextPosition);
+    riderOverlayRef.current.setPosition(nextPosition);
+    riderOverlayRef.current.setHeading(
+      Number.isFinite(agentLocation.heading) ? agentLocation.heading : 0
+    );
 
     if (navigationStarted) {
       mapRef.current?.panTo(nextPosition);
@@ -381,7 +434,8 @@ useEffect(() => {
         latitude,
         longitude,
         accuracy,
-        speed
+        speed,
+        heading
       } = position.coords;
 
       // Validate coordinates
@@ -412,6 +466,7 @@ useEffect(() => {
         latitude,
         longitude,
         accuracy,
+        heading: Number.isFinite(heading) ? ((heading % 360) + 360) % 360 : null,
         timestamp: position.timestamp
       };
 
