@@ -199,7 +199,8 @@ export const DeliveryBatchModal = ({
   availableOrders = [],
   agents = [],
   batches = [],
-  initialOrderId = null
+  initialOrderId = null,
+  initialOrderIds = null
 }) => {
   const businessSettings = useBusinessSettings();
   const [products, setProducts] = useState([]);
@@ -212,6 +213,14 @@ export const DeliveryBatchModal = ({
   const [maxOrdersCapacity, setMaxOrdersCapacity] = useState(20);
   const [maxWeightCapacityKg, setMaxWeightCapacityKg] = useState(50);
   const [orderedStops, setOrderedStops] = useState([]);
+  const [dispatchMode, setDispatchMode] = useState('create');
+  const [selectedBatchId, setSelectedBatchId] = useState('');
+  const [isSaving, setIsSaving] = useState(false);
+  const [submitError, setSubmitError] = useState('');
+  const requestedOrderIds = useMemo(() => (
+    initialOrderIds?.length ? initialOrderIds : initialOrderId ? [initialOrderId] : []
+  ), [initialOrderId, initialOrderIds]);
+  const hasTargetedDispatch = requestedOrderIds.length > 0;
 
   useEffect(() => {
     if (!isOpen) {
@@ -219,6 +228,10 @@ export const DeliveryBatchModal = ({
       setAssignedAgentId('');
       setClusterLocality('');
       setOrderedStops([]);
+      setDispatchMode('create');
+      setSelectedBatchId('');
+      setIsSaving(false);
+      setSubmitError('');
       setHasLoadedProductWeights(false);
       return undefined;
     }
@@ -263,8 +276,8 @@ export const DeliveryBatchModal = ({
   // Filter available orders (status 'packed', 'confirmed', 'ready', or 'picking' AND not already assigned to any batch or rider)
   const dispatchableOrders = useMemo(() => {
     return availableOrders.filter(o => {
-      const isDispatchableStatus = initialOrderId
-        ? o.id === initialOrderId && o.status === 'packed'
+      const isDispatchableStatus = hasTargetedDispatch
+        ? requestedOrderIds.includes(o.id) && o.status === 'packed'
         : o.status === 'packed' ||
           o.status === 'confirmed' ||
           o.status === 'ready' ||
@@ -277,7 +290,7 @@ export const DeliveryBatchModal = ({
         o.status === 'cancelled';
       return isDispatchableStatus && !isAlreadyAssigned;
     });
-  }, [availableOrders, alreadyAssignedOrderIds, initialOrderId]);
+  }, [availableOrders, alreadyAssignedOrderIds, hasTargetedDispatch, requestedOrderIds]);
 
   // Selected orders list
   const selectedOrders = useMemo(() => {
@@ -287,18 +300,63 @@ export const DeliveryBatchModal = ({
     dispatchableOrders.map((order) => [order.id, getOrderWeight(order, products)])
   ), [dispatchableOrders, products]);
   const assignedAgent = agents.find((agent) => agent.id === assignedAgentId);
+  const activeAgentBatches = useMemo(() => {
+    if (!assignedAgentId) return [];
+    const activeStatuses = new Set(['assigned', 'in_transit', 'on_delivery', 'out_for_delivery']);
+    return (batches || []).filter((batch) => {
+      const sameRider = batch.agentId === assignedAgentId;
+      const alreadyContainsOrder = requestedOrderIds.some((orderId) => {
+        const orderNumber = dispatchableOrders.find((order) => order.id === orderId)?.orderNumber;
+        return (batch.orderIds || []).some((id) => id === orderId || id === orderNumber) ||
+          (batch.stops || []).some((stop) => stop.orderId === orderId || stop.orderId === orderNumber);
+      });
+      return sameRider && activeStatuses.has(String(batch.status || '').toLowerCase()) && !alreadyContainsOrder;
+    });
+  }, [assignedAgentId, batches, requestedOrderIds, dispatchableOrders]);
+  const selectedActiveBatch = activeAgentBatches.find((batch) => batch.id === selectedBatchId);
+  const dispatchOrder = initialOrderId
+    ? dispatchableOrders.find((order) => order.id === initialOrderId)
+    : null;
+  const dispatchOrderWeight = dispatchOrder
+    ? orderWeights.get(dispatchOrder.id) || getOrderWeight(dispatchOrder, products)
+    : null;
+  const dispatchStop = dispatchOrder && dispatchOrderWeight
+    ? createDeliveryStop(dispatchOrder, dispatchOrderWeight)
+    : null;
 
   useEffect(() => {
-    if (!isOpen || !initialOrderId || !hasLoadedProductWeights || productWeightLoadError) return;
-    const order = dispatchableOrders.find((candidate) => candidate.id === initialOrderId);
-    if (!order) return;
+    if (!hasTargetedDispatch || !assignedAgentId) {
+      setDispatchMode('create');
+      setSelectedBatchId('');
+      return;
+    }
+    if (!activeAgentBatches.length) {
+      setDispatchMode('create');
+      setSelectedBatchId('');
+      return;
+    }
+    setDispatchMode('append');
+    const preferredBatch = activeAgentBatches.find((batch) => batch.id === assignedAgent?.currentBatchId) || activeAgentBatches[0];
+    setSelectedBatchId((current) =>
+      activeAgentBatches.some((batch) => batch.id === current) ? current : preferredBatch.id
+    );
+  }, [hasTargetedDispatch, assignedAgentId, assignedAgent?.currentBatchId, activeAgentBatches]);
 
-    const orderWeight = orderWeights.get(order.id) || getOrderWeight(order, products);
-    setSelectedOrderIds([order.id]);
-    setOrderedStops([createDeliveryStop(order, orderWeight)]);
+  useEffect(() => {
+    if (!isOpen || !requestedOrderIds.length || !hasLoadedProductWeights || productWeightLoadError) return;
+    const orders = requestedOrderIds
+      .map((orderId) => dispatchableOrders.find((candidate) => candidate.id === orderId))
+      .filter(Boolean);
+    if (!orders.length) return;
+
+    setSelectedOrderIds(orders.map((order) => order.id));
+    setOrderedStops(orders.map((order) => {
+      const orderWeight = orderWeights.get(order.id) || getOrderWeight(order, products);
+      return createDeliveryStop(order, orderWeight);
+    }));
   }, [
     isOpen,
-    initialOrderId,
+    requestedOrderIds,
     hasLoadedProductWeights,
     productWeightLoadError,
     dispatchableOrders,
@@ -379,13 +437,91 @@ export const DeliveryBatchModal = ({
     };
   }, [orderedStops, maxOrdersCapacity, maxWeightCapacityKg]);
 
-  const handleSubmit = (e) => {
+  const appendCapacityCheck = useMemo(() => {
+    if (!selectedActiveBatch || !orderedStops.length) {
+      return { errors: ['Select a rider with an active batch to add this order.'], totalOrders: 0, totalWeight: 0, maxWeight: 0, isValid: false };
+    }
+    const stops = selectedActiveBatch.stops || [];
+    const existingOrders = Math.max(Number(selectedActiveBatch.totalOrders) || 0, stops.length);
+    const storedWeight = Number(selectedActiveBatch.totalWeightKg);
+    const hasStoredWeight = Number.isFinite(storedWeight) && storedWeight >= 0 && (!stops.length || storedWeight > 0);
+    const hasIncompleteExistingWeight = stops.some((stop) => !Number.isFinite(Number(stop.weightKg)) || Number(stop.weightKg) <= 0);
+    const existingStopsWeight = stops.reduce((sum, stop) => {
+      const weight = Number(stop.weightKg);
+      return Number.isFinite(weight) && weight > 0 ? sum + weight : sum;
+    }, 0);
+    const existingWeight = Math.max(existingStopsWeight, hasStoredWeight ? storedWeight : 0);
+    const configuredOrderLimit = Number(selectedActiveBatch.maxOrdersCapacity);
+    const maxOrders = Number.isFinite(configuredOrderLimit) && configuredOrderLimit > 0
+      ? Math.min(20, configuredOrderLimit)
+      : 20;
+    const batchVehicleType = selectedActiveBatch.vehicleType || assignedAgent?.vehicleType;
+    const configuredMaxWeight = Number(
+      selectedActiveBatch.maxWeightCapacityKg ||
+      selectedActiveBatch.capacity?.maxWeightCapacityKg ||
+      (batchVehicleType === 'cargo_auto' ? 150 : 50)
+    );
+    const maxWeight = Number.isFinite(configuredMaxWeight) && configuredMaxWeight > 0
+      ? configuredMaxWeight
+      : batchVehicleType === 'cargo_auto' ? 150 : 50;
+    const totalOrders = existingOrders + orderedStops.length;
+    const incomingWeight = orderedStops.reduce((sum, stop) => sum + Number(stop.weightKg || 0), 0);
+    const totalWeight = Number((existingWeight + incomingWeight).toFixed(3));
+    const errors = [];
+    if (totalOrders > maxOrders) errors.push(`This batch is at its ${maxOrders}-order limit (maximum 20). Create a new batch instead.`);
+    if (!hasStoredWeight && hasIncompleteExistingWeight) errors.push('The existing batch weight cannot be verified. Refresh the batch data before adding another order.');
+    if (orderedStops.some((stop) => !stop.weightComplete)) errors.push('Product weight is missing for one or more orders. Update the product weights before dispatching.');
+    if (orderedStops.some((stop) => !stop.phoneComplete)) errors.push('Customer phone number is missing for one or more orders. Add the customer numbers before dispatching.');
+    if (totalWeight > maxWeight) {
+      errors.push(`Adding these orders would exceed this batch’s ${maxWeight} kg capacity (${totalWeight.toFixed(2)} kg total). Create a new batch instead.`);
+    }
+    return { errors, totalOrders, totalWeight, maxWeight, maxOrders, isValid: errors.length === 0 };
+  }, [selectedActiveBatch, orderedStops, assignedAgent?.vehicleType]);
+
+  const handleSubmit = async (e) => {
     e.preventDefault();
-    if (!capacityCheck.isValid) return;
+    setSubmitError('');
+    const isAppend = Boolean(hasTargetedDispatch && dispatchMode === 'append');
+    const singleOrderReady = !initialOrderId || (
+      Boolean(dispatchOrder) &&
+      Boolean(assignedAgentId) &&
+      hasLoadedProductWeights &&
+      !loadingProductWeights &&
+      !productWeightLoadError
+    );
+    const canSubmit = initialOrderId
+      ? singleOrderReady && (isAppend ? appendCapacityCheck.isValid : capacityCheck.isValid)
+      : hasTargetedDispatch && isAppend
+        ? appendCapacityCheck.isValid
+        : capacityCheck.isValid;
+    if (!canSubmit || isSaving) return;
     if (!assignedAgentId) {
-      alert('Please select an available delivery fleet rider for this batch.');
+      if (hasTargetedDispatch) setSubmitError('Please select a delivery rider before dispatching these orders.');
+      else alert('Please select an available delivery fleet rider for this batch.');
       return;
     }
+
+    setIsSaving(true);
+    try {
+      if (isAppend) {
+        if (initialOrderId) {
+          await onSave({
+            operation: 'append',
+            batchId: selectedActiveBatch.id,
+            expectedAgentId: assignedAgentId,
+            orderId: dispatchStop.orderId,
+            stop: dispatchStop
+          });
+        } else {
+          await onSave({
+            operation: 'append-multiple',
+            batchId: selectedActiveBatch.id,
+            expectedAgentId: assignedAgentId,
+            orderStops: orderedStops
+          });
+        }
+        return;
+      }
 
     const batchPayload = {
       agentId: assignedAgentId,
@@ -395,6 +531,7 @@ export const DeliveryBatchModal = ({
       orderIds: orderedStops.map(s => s.orderId),
       totalOrders: capacityCheck.totalOrders,
       totalWeightKg: capacityCheck.totalWeight,
+      maxOrdersCapacity,
       maxWeightCapacityKg,
       totalCodExpected: capacityCheck.totalCod,
       totalCodCollected: 0,
@@ -404,43 +541,57 @@ export const DeliveryBatchModal = ({
       stops: orderedStops
     };
 
-    onSave(batchPayload);
+      await onSave(batchPayload);
+    } catch (error) {
+      setSubmitError(error.message || 'The dispatch could not be completed. Refresh and try again.');
+    } finally {
+      setIsSaving(false);
+    }
   };
 
   if (!isOpen) return null;
 
   return (
-    <div className="fixed inset-0 z-50 overflow-y-auto bg-slate-900/60 backdrop-blur-sm flex items-center justify-center p-4">
-      <div className="bg-white rounded-2xl shadow-2xl max-w-4xl w-full max-h-[90vh] flex flex-col overflow-hidden border border-slate-200 animate-in fade-in zoom-in-95 duration-200">
+    <div className="fixed inset-0 z-50 flex items-center justify-center overflow-y-auto bg-slate-900/60 p-2 backdrop-blur-sm sm:p-4">
+      <div className={`bg-white rounded-2xl shadow-2xl ${hasTargetedDispatch ? 'max-w-3xl' : 'max-w-4xl'} w-full max-h-[calc(100dvh-1rem)] flex min-h-0 flex-col overflow-hidden border border-slate-200 animate-in fade-in zoom-in-95 duration-200 sm:max-h-[calc(100dvh-2rem)]`}>
         {/* Header */}
-        <div className="px-6 py-4 bg-slate-900 text-white flex items-center justify-between shrink-0">
+        <div className="px-4 py-3 bg-slate-900 text-white flex items-center justify-between shrink-0 sm:px-6 sm:py-4">
           <div className="flex items-center gap-3">
             <div className="w-10 h-10 rounded-xl bg-cyan-500/20 text-cyan-400 flex items-center justify-center border border-cyan-500/30">
               <Package className="w-5 h-5" />
             </div>
             <div>
               <h3 className="text-lg font-bold">
-                {initialOrderId ? 'Assign Rider & Dispatch Order' : 'Create Delivery Dispatch Batch'}
+                {initialOrderId
+                  ? 'Assign Rider & Dispatch Order'
+                  : requestedOrderIds.length > 1
+                    ? 'Assign Rider & Dispatch Orders'
+                    : 'Create Delivery Dispatch Batch'}
               </h3>
               <p className="text-xs text-slate-400">
                 {initialOrderId
                   ? 'Assign a fleet rider to this packed order and send it out for delivery.'
+                  : requestedOrderIds.length > 1
+                    ? 'Assign a fleet rider to the selected packed orders and send them out for delivery.'
                   : 'Cluster 5–20 orders, enforce capacity & sequence delivery stops'}
               </p>
             </div>
           </div>
           <button
+            type="button"
             onClick={onClose}
-            className="p-1.5 rounded-lg text-slate-400 hover:text-white hover:bg-slate-800 transition-colors"
+            disabled={isSaving}
+            aria-label="Close dispatch dialog"
+            className="p-1.5 rounded-lg text-slate-400 hover:text-white hover:bg-slate-800 transition-colors disabled:opacity-50"
           >
             <X className="w-5 h-5" />
           </button>
         </div>
 
         {/* Modal Scrollable Body */}
-        <div className="p-6 overflow-y-auto space-y-6 flex-1">
+        <div className={`min-h-0 flex-1 overflow-y-auto overscroll-contain ${hasTargetedDispatch ? 'p-3 sm:p-5 space-y-4' : 'p-4 sm:p-6 space-y-6'}`}>
           {/* Capacity Config Bar */}
-          <div className="bg-slate-50 border border-slate-200 rounded-xl p-4 grid grid-cols-1 md:grid-cols-4 gap-4">
+          <div className={`bg-slate-50 border border-slate-200 rounded-xl ${hasTargetedDispatch ? 'p-3 sm:p-4 gap-3' : 'p-4 gap-4'} grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4`}>
             <div>
               <label className="block text-xs font-semibold text-slate-600 mb-1">
                 Cluster Locality / Zone
@@ -460,7 +611,10 @@ export const DeliveryBatchModal = ({
               </label>
               <select
                 value={assignedAgentId}
-                onChange={(e) => setAssignedAgentId(e.target.value)}
+                onChange={(e) => {
+                  setAssignedAgentId(e.target.value);
+                  setSubmitError('');
+                }}
                 className="w-full px-3 py-1.5 text-xs rounded-lg border border-slate-300 focus:ring-1 focus:ring-emerald-500 outline-none bg-white font-medium"
               >
                 <option value="">-- Choose Available Rider --</option>
@@ -505,8 +659,116 @@ export const DeliveryBatchModal = ({
             </div>
           </div>
 
+          {hasTargetedDispatch && assignedAgentId && activeAgentBatches.length > 0 && (
+            <section className="rounded-xl border border-slate-200 bg-white p-4 shadow-sm">
+              <div className="mb-3 flex flex-wrap items-start justify-between gap-2">
+                <div>
+                  <h4 className="text-sm font-bold text-slate-900">Dispatch option</h4>
+                  <p className="mt-1 text-xs text-slate-600">
+                    Choose whether {requestedOrderIds.length > 1 ? 'these packed orders join' : 'this packed order joins'} the rider’s active route or starts a separate run.
+                  </p>
+                </div>
+                {activeAgentBatches.length > 0 && (
+                  <span className="rounded-md bg-blue-50 px-2 py-1 text-[11px] font-semibold text-blue-800">
+                    Existing batch available
+                  </span>
+                )}
+              </div>
+
+              <div className="grid gap-2 sm:grid-cols-2">
+                <button
+                  type="button"
+                  aria-pressed={dispatchMode === 'append'}
+                  disabled={!assignedAgentId || !activeAgentBatches.length}
+                  onClick={() => {
+                    setDispatchMode('append');
+                    setSubmitError('');
+                  }}
+                  className={`rounded-lg border px-3 py-3 text-left transition focus:outline-none focus:ring-2 focus:ring-blue-300 disabled:cursor-not-allowed disabled:opacity-50 ${
+                    dispatchMode === 'append'
+                      ? 'border-blue-700 bg-blue-50 ring-1 ring-blue-700'
+                      : 'border-slate-200 bg-white hover:border-slate-400'
+                  }`}
+                >
+                  <span className="block text-xs font-bold text-slate-900">Add to existing batch</span>
+                  <span className="mt-1 block text-[11px] text-slate-600">
+                    {activeAgentBatches.length
+                      ? `${activeAgentBatches.length} active batch${activeAgentBatches.length === 1 ? '' : 'es'} for this rider`
+                      : assignedAgentId ? 'No active batch for this rider' : 'Select a rider to check active batches'}
+                  </span>
+                </button>
+                <button
+                  type="button"
+                  aria-pressed={dispatchMode === 'create'}
+                  onClick={() => {
+                    setDispatchMode('create');
+                    setSubmitError('');
+                  }}
+                  className={`rounded-lg border px-3 py-3 text-left transition focus:outline-none focus:ring-2 focus:ring-emerald-300 ${
+                    dispatchMode === 'create'
+                      ? 'border-emerald-700 bg-emerald-50 ring-1 ring-emerald-700'
+                      : 'border-slate-200 bg-white hover:border-slate-400'
+                  }`}
+                >
+                  <span className="block text-xs font-bold text-slate-900">Create a new batch</span>
+                  <span className="mt-1 block text-[11px] text-slate-600">
+                    Start a separate route for {requestedOrderIds.length > 1 ? 'these orders' : 'this order'}
+                  </span>
+                </button>
+              </div>
+
+              {dispatchMode === 'append' && selectedActiveBatch && (
+                <div className="mt-3 rounded-lg border border-blue-100 bg-slate-50 p-3">
+                  <label htmlFor="dispatch-active-batch" className="mb-1.5 block text-xs font-semibold text-slate-700">
+                    {activeAgentBatches.length > 1 ? 'Select the active batch' : 'Selected active batch'}
+                  </label>
+                  <select
+                    id="dispatch-active-batch"
+                    value={selectedBatchId}
+                    onChange={(event) => {
+                      setSelectedBatchId(event.target.value);
+                      setSubmitError('');
+                    }}
+                    className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-xs font-semibold text-slate-900 outline-none focus:border-blue-700 focus:ring-1 focus:ring-blue-500"
+                  >
+                    {activeAgentBatches.map((batch) => (
+                      <option key={batch.id} value={batch.id}>
+                        {batch.batchNumber || batch.id} — {String(batch.status).replaceAll('_', ' ')} — {Math.max(Number(batch.totalOrders) || 0, (batch.stops || []).length)} orders
+                      </option>
+                    ))}
+                  </select>
+                  <div className="mt-3 grid grid-cols-2 gap-2 text-xs sm:grid-cols-3">
+                    <div className="rounded-md bg-white px-2.5 py-2">
+                      <span className="block text-[10px] font-semibold uppercase tracking-wide text-slate-500">Batch status</span>
+                      <span className="mt-1 block font-semibold capitalize text-slate-900">{String(selectedActiveBatch.status).replaceAll('_', ' ')}</span>
+                    </div>
+                    <div className="rounded-md bg-white px-2.5 py-2">
+                      <span className="block text-[10px] font-semibold uppercase tracking-wide text-slate-500">Orders / limit</span>
+                      <span className="mt-1 block font-semibold text-slate-900">{appendCapacityCheck.totalOrders} / {appendCapacityCheck.maxOrders}</span>
+                    </div>
+                    <div className="col-span-2 rounded-md bg-white px-2.5 py-2 sm:col-span-1">
+                      <span className="block text-[10px] font-semibold uppercase tracking-wide text-slate-500">Load after append</span>
+                      <span className={`mt-1 block font-semibold ${appendCapacityCheck.totalWeight > appendCapacityCheck.maxWeight ? 'text-rose-700' : 'text-slate-900'}`}>
+                        {appendCapacityCheck.totalWeight.toFixed(2)} / {appendCapacityCheck.maxWeight} kg
+                      </span>
+                    </div>
+                  </div>
+                  {appendCapacityCheck.errors.length > 0 && (
+                    <div role="alert" className="mt-3 rounded-lg border border-rose-300 bg-rose-50 px-3 py-2 text-xs text-rose-900">
+                      <p className="font-bold">Cannot add to this batch</p>
+                      <ul className="mt-1 list-disc space-y-0.5 pl-4">
+                        {appendCapacityCheck.errors.map((error) => <li key={error}>{error}</li>)}
+                      </ul>
+                    </div>
+                  )}
+                </div>
+              )}
+
+            </section>
+          )}
+
           {/* Realtime Metrics Summary */}
-          <div className="grid grid-cols-2 sm:grid-cols-5 gap-3">
+          <div className={`grid grid-cols-2 ${hasTargetedDispatch ? 'gap-2 sm:grid-cols-3 lg:grid-cols-5 sm:gap-3' : 'sm:grid-cols-5 gap-3'}`}>
             <div className="bg-emerald-50 border border-emerald-200 rounded-xl p-3">
               <span className="text-[11px] font-semibold text-emerald-800 uppercase tracking-wide">Selected Orders</span>
               <p className="text-xl font-bold text-emerald-950 mt-0.5">
@@ -554,15 +816,17 @@ export const DeliveryBatchModal = ({
           )}
 
           {/* Two-Column Workstation: Select Orders (Left) vs Sequenced Stops (Right) */}
-          <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
+          <div className={`grid grid-cols-1 ${hasTargetedDispatch ? 'md:grid-cols-2' : 'lg:grid-cols-2'} gap-6`}>
             {/* Left Column: Dispatchable Orders */}
-            <div className="border border-slate-200 rounded-xl p-4 bg-white flex flex-col h-[340px]">
+            <div className={`border border-slate-200 rounded-xl p-4 bg-white flex flex-col ${hasTargetedDispatch ? 'h-[260px]' : 'h-[340px]'}`}>
               <div className="flex items-center justify-between pb-3 border-b border-slate-100">
                 <span className="text-xs font-bold text-slate-800 uppercase tracking-wider">
                   Available Orders ({dispatchableOrders.length})
                 </span>
                 <span className="text-xs text-slate-500">
-                  {initialOrderId ? 'Packed order selected' : 'Click to select (5–20 recommended)'}
+                  {hasTargetedDispatch
+                    ? requestedOrderIds.length > 1 ? 'Packed orders selected' : 'Packed order selected'
+                    : 'Click to select (5–20 recommended)'}
                 </span>
               </div>
 
@@ -627,7 +891,7 @@ export const DeliveryBatchModal = ({
             </div>
 
             {/* Right Column: Sequenced Route Stops */}
-            <div className="border border-slate-200 rounded-xl p-4 bg-slate-50/50 flex flex-col h-[340px]">
+            <div className={`border border-slate-200 rounded-xl p-4 bg-slate-50/50 flex flex-col ${hasTargetedDispatch ? 'h-[260px]' : 'h-[340px]'}`}>
               <div className="flex items-center justify-between pb-3 border-b border-slate-200">
                 <span className="text-xs font-bold text-slate-800 uppercase tracking-wider">
                   Delivery Route Stops ({orderedStops.length})
@@ -705,17 +969,27 @@ export const DeliveryBatchModal = ({
               </div>
             </div>
           </div>
+          {hasTargetedDispatch && submitError && (
+            <div role="alert" className="rounded-lg border border-rose-300 bg-rose-50 px-3 py-2.5 text-xs text-rose-900">
+              <span className="font-bold">Dispatch failed: </span>{submitError}
+            </div>
+          )}
         </div>
 
         {/* Modal Footer */}
-        <div className="px-6 py-4 bg-slate-50 border-t border-slate-200 flex items-center justify-between shrink-0">
+        <div className="flex shrink-0 flex-col gap-3 border-t border-slate-200 bg-slate-50 px-4 py-3 sm:flex-row sm:items-center sm:justify-between sm:px-6 sm:py-4">
           <div className="text-xs text-slate-600">
-            Route Sequencing: <span className="font-semibold text-slate-800">Store Hub ➔ {orderedStops.map((_, i) => `Stop ${i+1}`).join(' ➔ ') || 'No stops'}</span>
+            Route Sequencing: <span className="font-semibold text-slate-800">
+              {hasTargetedDispatch && dispatchMode === 'append' && selectedActiveBatch
+                ? `Store Hub → ${Math.max(Number(selectedActiveBatch.totalOrders) || 0, (selectedActiveBatch.stops || []).length)} existing stops → Stop ${appendCapacityCheck.totalOrders}`
+                : `Store Hub → ${orderedStops.map((_, i) => `Stop ${i + 1}`).join(' → ') || 'No stops'}`}
+            </span>
           </div>
-          <div className="flex items-center gap-3">
+          <div className="flex flex-wrap items-center justify-end gap-3">
             <button
               type="button"
               onClick={onClose}
+              disabled={isSaving}
               className="px-4 py-2 text-sm font-medium text-slate-700 hover:bg-slate-200 rounded-lg transition-colors"
             >
               Cancel
@@ -723,11 +997,29 @@ export const DeliveryBatchModal = ({
             <button
               type="button"
               onClick={handleSubmit}
-              disabled={!capacityCheck.isValid || !assignedAgentId}
-              className="px-5 py-2 text-sm font-semibold text-white bg-emerald-600 hover:bg-emerald-700 disabled:opacity-50 disabled:cursor-not-allowed rounded-lg shadow-sm transition-colors flex items-center gap-2"
+              disabled={
+                initialOrderId
+                  ? !hasLoadedProductWeights || loadingProductWeights || Boolean(productWeightLoadError) ||
+                    !assignedAgentId || (dispatchMode === 'append' ? !appendCapacityCheck.isValid : !capacityCheck.isValid) || isSaving
+                  : hasTargetedDispatch && dispatchMode === 'append'
+                    ? !hasLoadedProductWeights || loadingProductWeights || Boolean(productWeightLoadError) ||
+                      !assignedAgentId || !appendCapacityCheck.isValid || isSaving
+                  : !capacityCheck.isValid || !assignedAgentId || isSaving
+              }
+              className={`px-5 py-2 text-sm font-semibold text-white disabled:opacity-50 disabled:cursor-not-allowed rounded-lg shadow-sm transition-colors flex items-center gap-2 ${
+                hasTargetedDispatch && dispatchMode === 'append'
+                  ? 'bg-blue-700 hover:bg-blue-800'
+                  : 'bg-emerald-600 hover:bg-emerald-700'
+              }`}
             >
-              <CheckCircle className="w-4 h-4" />
-              Dispatch Delivery Batch
+              {isSaving ? <Clock className="w-4 h-4 animate-pulse" /> : <CheckCircle className="w-4 h-4" />}
+              {isSaving
+                ? 'Saving Dispatch…'
+                : initialOrderId
+                  ? dispatchMode === 'append' ? 'Add to batch' : 'Create batch & dispatch'
+                  : requestedOrderIds.length > 1
+                    ? dispatchMode === 'append' ? 'Add orders to batch' : 'Dispatch Orders'
+                    : dispatchMode === 'append' ? 'Add to batch' : 'Dispatch Delivery Batch'}
             </button>
           </div>
         </div>

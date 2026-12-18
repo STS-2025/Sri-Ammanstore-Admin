@@ -601,6 +601,423 @@ export const createDeliveryBatch = async (batchData, user) => {
 };
 
 /**
+ * Append one packed order to an existing active rider batch.
+ */
+export const appendOrderToDeliveryBatch = async (batchId, orderId, incomingStop, user, expectedAgentId) => {
+  const stop = { ...incomingStop, orderId };
+  const latitude = Number(stop.lat ?? stop.latitude ?? stop.location?.lat);
+  const longitude = Number(stop.lng ?? stop.longitude ?? stop.location?.lng);
+  const hasCoordinates = Number.isFinite(latitude) && latitude >= -90 && latitude <= 90 &&
+    Number.isFinite(longitude) && longitude >= -180 && longitude <= 180 &&
+    !(latitude === 0 && longitude === 0);
+  if (hasCoordinates) {
+    Object.assign(stop, { lat: latitude, lng: longitude, latitude, longitude, location: { lat: latitude, lng: longitude } });
+  } else {
+    const geocoded = await geocodeDispatchAddress(stop.fullAddress || stop.address);
+    if (geocoded) {
+      Object.assign(stop, {
+        address: geocoded.address,
+        fullAddress: geocoded.address,
+        lat: geocoded.latitude,
+        lng: geocoded.longitude,
+        latitude: geocoded.latitude,
+        longitude: geocoded.longitude,
+        location: { lat: geocoded.latitude, lng: geocoded.longitude }
+      });
+    }
+  }
+  if (stop.weightComplete === false || !Number.isFinite(Number(stop.weightKg)) || Number(stop.weightKg) <= 0) {
+    throw new Error(`Product weight is missing for order ${orderId}. Update the order's product weight data before dispatching.`);
+  }
+  if (!String(stop.phone || '').trim()) {
+    throw new Error(`Customer phone number is missing for order ${orderId}. Add the customer's number before dispatching.`);
+  }
+
+  const actor = {
+    uid: user?.uid || null,
+    name: user?.displayName || user?.name || '',
+    email: user?.email || '',
+    role: user?.role || ''
+  };
+  const assignedAt = new Date().toISOString();
+  const activeStatuses = new Set(['assigned', 'in_transit', 'on_delivery', 'out_for_delivery']);
+  let updatedBatch;
+
+  if (isFirebaseConfigured) {
+    const batchRef = doc(db, COLLECTIONS.DELIVERY_BATCHES, batchId);
+    const orderRef = doc(db, COLLECTIONS.ORDERS, orderId);
+    const historyRef = doc(collection(db, COLLECTIONS.ORDER_STATUS_HISTORY));
+    await runTransaction(db, async (transaction) => {
+      const [batchSnapshot, orderSnapshot] = await Promise.all([
+        transaction.get(batchRef),
+        transaction.get(orderRef)
+      ]);
+      if (!batchSnapshot.exists()) throw new Error('The selected delivery batch no longer exists.');
+      if (!orderSnapshot.exists()) throw new Error(`Order ${orderId} could not be found.`);
+
+      const currentBatch = { id: batchSnapshot.id, ...batchSnapshot.data() };
+      const order = orderSnapshot.data();
+      if (!activeStatuses.has(String(currentBatch.status || '').toLowerCase())) {
+        throw new Error('This delivery batch is no longer active. Refresh the rider batches and try again.');
+      }
+      if (String(order.status || '').toLowerCase() !== 'packed') {
+        throw new Error('This order is no longer packed and eligible for dispatch. Refresh the order and try again.');
+      }
+      const existingStops = currentBatch.stops || [];
+      if (
+        existingStops.some((existingStop) => existingStop.orderId === orderId || existingStop.orderId === order.orderNumber) ||
+        (currentBatch.orderIds || []).some((id) => id === orderId || id === order.orderNumber) ||
+        (order.deliveryBatchId && order.deliveryBatchId !== batchId) ||
+        (order.currentBatchId && order.currentBatchId !== batchId)
+      ) {
+        throw new Error('This order is already assigned to a delivery batch.');
+      }
+      if (expectedAgentId && currentBatch.agentId !== expectedAgentId) {
+        throw new Error('The selected batch is no longer assigned to this rider. Refresh and try again.');
+      }
+      const currentAgentSnapshot = currentBatch.agentId
+        ? await transaction.get(doc(db, COLLECTIONS.DELIVERY_AGENTS, currentBatch.agentId))
+        : null;
+      const configuredOrderLimit = Number(currentBatch.maxOrdersCapacity);
+      const orderLimit = Number.isFinite(configuredOrderLimit) && configuredOrderLimit > 0
+        ? Math.min(20, configuredOrderLimit)
+        : 20;
+      const existingOrderCount = Math.max(Number(currentBatch.totalOrders) || 0, existingStops.length);
+      if (existingOrderCount + 1 > orderLimit) {
+        throw new Error(`This batch has reached its limit of ${orderLimit} orders (maximum 20).`);
+      }
+
+      const appendedStop = {
+        ...stop,
+        sequenceNumber: Math.max(0, ...existingStops.map((item) => Number(item.sequenceNumber) || 0)) + 1,
+        status: 'pending',
+        otpVerified: false,
+        deliveredAt: null
+      };
+      const nextStops = [...existingStops, appendedStop];
+      const storedWeight = Number(currentBatch.totalWeightKg);
+      const hasStoredWeight = Number.isFinite(storedWeight) && storedWeight >= 0 && (!existingStops.length || storedWeight > 0);
+      const hasIncompleteExistingWeight = existingStops.some((item) => !Number.isFinite(Number(item.weightKg)) || Number(item.weightKg) <= 0);
+      if (!hasStoredWeight && hasIncompleteExistingWeight) {
+        throw new Error('The existing batch weight cannot be verified. Refresh the batch data before adding another order.');
+      }
+      const currentStopsWeight = existingStops.reduce((sum, item) => {
+        const weight = Number(item.weightKg);
+        return Number.isFinite(weight) && weight > 0 ? sum + weight : sum;
+      }, 0);
+      const totalWeightKg = Number((Math.max(currentStopsWeight, hasStoredWeight ? storedWeight : 0) + Number(appendedStop.weightKg)).toFixed(3));
+      const agentVehicleType = currentAgentSnapshot?.exists() ? currentAgentSnapshot.data().vehicleType : '';
+      const configuredMaxWeight = Number(
+        currentBatch.maxWeightCapacityKg ||
+        currentBatch.capacity?.maxWeightCapacityKg ||
+        ((currentBatch.vehicleType || agentVehicleType) === 'cargo_auto' ? 150 : 50)
+      );
+      const maxWeightCapacityKg = Number.isFinite(configuredMaxWeight) && configuredMaxWeight > 0 ? configuredMaxWeight : 50;
+      if (totalWeightKg > maxWeightCapacityKg) {
+        throw new Error(`Adding this order would exceed the batch weight capacity of ${maxWeightCapacityKg} kg.`);
+      }
+      const totalCodExpected = Number(nextStops.reduce((sum, item) =>
+        sum + (String(item.paymentMethod || '').toUpperCase() === 'COD' ? Number(item.codAmount || 0) : 0), 0
+      ).toFixed(2));
+      const assignedRider = {
+        uid: currentBatch.agentId || null,
+        name: currentBatch.agentName || '',
+        email: currentBatch.agentEmail || '',
+        role: 'delivery_agent'
+      };
+      const event = {
+        status: 'out_for_delivery',
+        label: 'Delivery Assigned / Dispatched',
+        timestamp: assignedAt,
+        actor: actor.name || actor.email || 'Not recorded',
+        actorUid: actor.uid,
+        actorName: actor.name,
+        actorEmail: actor.email,
+        actorRole: actor.role,
+        assignedRider
+      };
+      const stopLatitude = Number(appendedStop.latitude ?? appendedStop.lat);
+      const stopLongitude = Number(appendedStop.longitude ?? appendedStop.lng);
+      const hasStopCoordinates = Number.isFinite(stopLatitude) && Number.isFinite(stopLongitude);
+
+      updatedBatch = {
+        ...currentBatch,
+        stops: nextStops,
+        orderIds: [...new Set([...(currentBatch.orderIds || []), ...existingStops.map((item) => item.orderId), orderId])],
+        totalOrders: existingOrderCount + 1,
+        totalWeightKg,
+        totalCodExpected,
+        estimatedDistanceKm: Number(((existingOrderCount + 1) * 2.2 + 2.5).toFixed(1)),
+        estimatedMinutes: (existingOrderCount + 1) * 12 + 10
+      };
+      transaction.update(batchRef, {
+        stops: updatedBatch.stops,
+        orderIds: updatedBatch.orderIds,
+        totalOrders: updatedBatch.totalOrders,
+        totalWeightKg,
+        totalCodExpected,
+        estimatedDistanceKm: updatedBatch.estimatedDistanceKm,
+        estimatedMinutes: updatedBatch.estimatedMinutes,
+        updatedAt: serverTimestamp()
+      });
+      transaction.update(orderRef, {
+        status: 'out_for_delivery',
+        deliveryAgentId: currentBatch.agentId,
+        deliveryAgentName: currentBatch.agentName,
+        deliveryBatchId: batchId,
+        deliveryAssignedAt: assignedAt,
+        deliveryAssignedByUid: actor.uid,
+        ...(hasStopCoordinates ? {
+          deliveryLatitude: stopLatitude,
+          deliveryLongitude: stopLongitude,
+          deliveryLocation: { lat: stopLatitude, lng: stopLongitude },
+          'deliveryAddress.lat': stopLatitude,
+          'deliveryAddress.lng': stopLongitude,
+          'deliveryAddress.latitude': stopLatitude,
+          'deliveryAddress.longitude': stopLongitude,
+          'deliveryAddress.location': { lat: stopLatitude, lng: stopLongitude }
+        } : {}),
+        timeline: arrayUnion(event),
+        updatedAt: serverTimestamp()
+      });
+      if (currentBatch.agentId) {
+        transaction.set(doc(db, COLLECTIONS.DELIVERY_AGENTS, currentBatch.agentId), {
+          assignedOrdersCount: increment(1),
+          updatedAt: serverTimestamp()
+        }, { merge: true });
+      }
+      transaction.set(historyRef, {
+        orderId,
+        oldStatus: order.status,
+        newStatus: 'out_for_delivery',
+        reason: `Added to rider ${assignedRider.name || 'Not recorded'}'s batch ${currentBatch.batchNumber}`,
+        actor: event.actor,
+        actorUid: actor.uid,
+        actorName: actor.name,
+        actorEmail: actor.email,
+        actorRole: actor.role,
+        assignedRider,
+        batchId,
+        batchNumber: currentBatch.batchNumber,
+        timestamp: serverTimestamp()
+      });
+    });
+  } else {
+    const batches = getStoredBatches();
+    const batchIndex = batches.findIndex((item) => item.id === batchId);
+    if (batchIndex === -1) throw new Error('The selected delivery batch no longer exists.');
+    const currentBatch = batches[batchIndex];
+    const orders = JSON.parse(localStorage.getItem('grocery_admin_orders_v3') || '[]');
+    const order = orders.find((item) => item.id === orderId || item.orderNumber === orderId);
+    if (!order) throw new Error(`Order ${orderId} could not be found in the local order cache.`);
+    if (!activeStatuses.has(String(currentBatch.status || '').toLowerCase())) {
+      throw new Error('This delivery batch is no longer active. Refresh the rider batches and try again.');
+    }
+    if (String(order.status || '').toLowerCase() !== 'packed') {
+      throw new Error('This order is no longer packed and eligible for dispatch. Refresh the order and try again.');
+    }
+    const existingStops = currentBatch.stops || [];
+    if (
+      existingStops.some((item) => item.orderId === orderId || item.orderId === order.orderNumber) ||
+      (currentBatch.orderIds || []).some((id) => id === orderId || id === order.orderNumber) ||
+      (order.deliveryBatchId && order.deliveryBatchId !== batchId) ||
+      (order.currentBatchId && order.currentBatchId !== batchId)
+    ) {
+      throw new Error('This order is already assigned to a delivery batch.');
+    }
+    if (expectedAgentId && currentBatch.agentId !== expectedAgentId) {
+      throw new Error('The selected batch is no longer assigned to this rider. Refresh and try again.');
+    }
+    const configuredOrderLimit = Number(currentBatch.maxOrdersCapacity);
+    const orderLimit = Number.isFinite(configuredOrderLimit) && configuredOrderLimit > 0
+      ? Math.min(20, configuredOrderLimit)
+      : 20;
+    const existingOrderCount = Math.max(Number(currentBatch.totalOrders) || 0, existingStops.length);
+    if (existingOrderCount + 1 > orderLimit) {
+      throw new Error(`This batch has reached its limit of ${orderLimit} orders (maximum 20).`);
+    }
+    const appendedStop = {
+      ...stop,
+      sequenceNumber: Math.max(0, ...existingStops.map((item) => Number(item.sequenceNumber) || 0)) + 1,
+      status: 'pending',
+      otpVerified: false,
+      deliveredAt: null
+    };
+    const nextStops = [...existingStops, appendedStop];
+    const storedWeight = Number(currentBatch.totalWeightKg);
+    const hasStoredWeight = Number.isFinite(storedWeight) && storedWeight >= 0 && (!existingStops.length || storedWeight > 0);
+    const hasIncompleteExistingWeight = existingStops.some((item) => !Number.isFinite(Number(item.weightKg)) || Number(item.weightKg) <= 0);
+    if (!hasStoredWeight && hasIncompleteExistingWeight) {
+      throw new Error('The existing batch weight cannot be verified. Refresh the batch data before adding another order.');
+    }
+    const currentStopsWeight = existingStops.reduce((sum, item) => {
+      const weight = Number(item.weightKg);
+      return Number.isFinite(weight) && weight > 0 ? sum + weight : sum;
+    }, 0);
+    const totalWeightKg = Number((Math.max(currentStopsWeight, hasStoredWeight ? storedWeight : 0) + Number(appendedStop.weightKg)).toFixed(3));
+    const localAgentVehicleType = getStoredAgents().find((item) => item.id === currentBatch.agentId)?.vehicleType;
+    const configuredMaxWeight = Number(currentBatch.maxWeightCapacityKg || currentBatch.capacity?.maxWeightCapacityKg || ((currentBatch.vehicleType || localAgentVehicleType) === 'cargo_auto' ? 150 : 50));
+    const maxWeightCapacityKg = Number.isFinite(configuredMaxWeight) && configuredMaxWeight > 0 ? configuredMaxWeight : 50;
+    if (totalWeightKg > maxWeightCapacityKg) {
+      throw new Error(`Adding this order would exceed the batch weight capacity of ${maxWeightCapacityKg} kg.`);
+    }
+    const totalCodExpected = Number(nextStops.reduce((sum, item) =>
+      sum + (String(item.paymentMethod || '').toUpperCase() === 'COD' ? Number(item.codAmount || 0) : 0), 0
+    ).toFixed(2));
+    updatedBatch = {
+      ...currentBatch,
+      stops: nextStops,
+      orderIds: [...new Set([...(currentBatch.orderIds || []), ...existingStops.map((item) => item.orderId), orderId])],
+      totalOrders: existingOrderCount + 1,
+      totalWeightKg,
+      totalCodExpected,
+      estimatedDistanceKm: Number(((existingOrderCount + 1) * 2.2 + 2.5).toFixed(1)),
+      estimatedMinutes: (existingOrderCount + 1) * 12 + 10
+    };
+    batches[batchIndex] = updatedBatch;
+    saveStoredBatches(batches);
+    order.status = 'out_for_delivery';
+    order.deliveryAgentId = currentBatch.agentId;
+    order.deliveryAgentName = currentBatch.agentName;
+    order.deliveryBatchId = batchId;
+    order.deliveryAssignedAt = assignedAt;
+    order.deliveryAssignedByUid = actor.uid;
+    const stopLatitude = Number(appendedStop.latitude ?? appendedStop.lat);
+    const stopLongitude = Number(appendedStop.longitude ?? appendedStop.lng);
+    if (Number.isFinite(stopLatitude) && Number.isFinite(stopLongitude)) {
+      order.deliveryLatitude = stopLatitude;
+      order.deliveryLongitude = stopLongitude;
+      order.deliveryLocation = { lat: stopLatitude, lng: stopLongitude };
+      order.deliveryAddress = {
+        ...(order.deliveryAddress && typeof order.deliveryAddress === 'object' ? order.deliveryAddress : {}),
+        lat: stopLatitude,
+        lng: stopLongitude,
+        latitude: stopLatitude,
+        longitude: stopLongitude,
+        location: { lat: stopLatitude, lng: stopLongitude }
+      };
+    }
+    order.timeline = [
+      ...(order.timeline || []),
+      {
+        status: 'out_for_delivery',
+        label: 'Delivery Assigned / Dispatched',
+        timestamp: assignedAt,
+        actor: actor.name || actor.email || 'Not recorded',
+        actorUid: actor.uid,
+        actorName: actor.name,
+        actorEmail: actor.email,
+        actorRole: actor.role,
+        assignedRider: { uid: currentBatch.agentId || null, name: currentBatch.agentName || '', email: currentBatch.agentEmail || '', role: 'delivery_agent' }
+      }
+    ];
+    order.orderStatusHistory = [
+      ...(order.orderStatusHistory || []),
+      {
+        id: `local-${Date.now()}-${orderId}`,
+        orderId,
+        oldStatus: 'packed',
+        newStatus: 'out_for_delivery',
+        reason: `Added to rider ${currentBatch.agentName || 'Not recorded'}'s batch ${currentBatch.batchNumber}`,
+        actor: actor.name || actor.email || 'Not recorded',
+        actorUid: actor.uid,
+        actorName: actor.name,
+        actorEmail: actor.email,
+        actorRole: actor.role,
+        timestamp: assignedAt
+      }
+    ];
+    localStorage.setItem('grocery_admin_orders_v3', JSON.stringify(orders));
+  }
+
+  if (isFirebaseConfigured) {
+    const batches = getStoredBatches();
+    const batchIndex = batches.findIndex((item) => item.id === batchId);
+    if (batchIndex === -1) batches.unshift(updatedBatch);
+    else batches[batchIndex] = updatedBatch;
+    saveStoredBatches(batches);
+    try {
+      const orders = JSON.parse(localStorage.getItem('grocery_admin_orders_v3') || '[]');
+      const orderIndex = orders.findIndex((item) => item.id === orderId || item.orderNumber === orderId);
+      if (orderIndex !== -1) {
+        const order = orders[orderIndex];
+        const oldStatus = order.status;
+        order.status = 'out_for_delivery';
+        order.deliveryAgentId = updatedBatch.agentId;
+        order.deliveryAgentName = updatedBatch.agentName;
+        order.deliveryBatchId = batchId;
+        order.deliveryAssignedAt = assignedAt;
+        order.deliveryAssignedByUid = actor.uid;
+        const stop = updatedBatch.stops.find((candidate) => candidate.orderId === orderId);
+        const stopLatitude = Number(stop?.latitude ?? stop?.lat);
+        const stopLongitude = Number(stop?.longitude ?? stop?.lng);
+        if (Number.isFinite(stopLatitude) && Number.isFinite(stopLongitude)) {
+          order.deliveryLatitude = stopLatitude;
+          order.deliveryLongitude = stopLongitude;
+          order.deliveryLocation = { lat: stopLatitude, lng: stopLongitude };
+          order.deliveryAddress = {
+            ...(order.deliveryAddress && typeof order.deliveryAddress === 'object' ? order.deliveryAddress : {}),
+            lat: stopLatitude,
+            lng: stopLongitude,
+            latitude: stopLatitude,
+            longitude: stopLongitude,
+            location: { lat: stopLatitude, lng: stopLongitude }
+          };
+        }
+        order.timeline = [...(order.timeline || []), {
+          status: 'out_for_delivery',
+          label: 'Delivery Assigned / Dispatched',
+          timestamp: assignedAt,
+          actor: actor.name || actor.email || 'Not recorded',
+          actorUid: actor.uid,
+          actorName: actor.name,
+          actorEmail: actor.email,
+          actorRole: actor.role,
+          assignedRider: { uid: updatedBatch.agentId || null, name: updatedBatch.agentName || '', email: updatedBatch.agentEmail || '', role: 'delivery_agent' }
+        }];
+        order.orderStatusHistory = [...(order.orderStatusHistory || []), {
+          id: `local-${Date.now()}-${orderId}`,
+          orderId,
+          oldStatus,
+          newStatus: 'out_for_delivery',
+          reason: `Added to rider ${updatedBatch.agentName || 'Not recorded'}'s batch ${updatedBatch.batchNumber}`,
+          actor: actor.name || actor.email || 'Not recorded',
+          actorUid: actor.uid,
+          actorName: actor.name,
+          actorEmail: actor.email,
+          actorRole: actor.role,
+          timestamp: assignedAt
+        }];
+        orders[orderIndex] = order;
+        localStorage.setItem('grocery_admin_orders_v3', JSON.stringify(orders));
+      }
+    } catch (error) {
+      console.warn('Could not update local order cache after appending to a delivery batch:', error);
+    }
+  }
+
+  const agents = getStoredAgents();
+  const agentIndex = agents.findIndex((item) => item.id === updatedBatch.agentId);
+  if (agentIndex !== -1) {
+    agents[agentIndex].assignedOrdersCount = Number(agents[agentIndex].assignedOrdersCount || 0) + 1;
+    saveStoredAgents(agents);
+  }
+
+  await logActivity({
+    userId: user?.uid,
+    userEmail: user?.email,
+    userRole: user?.role,
+    action: 'delivery.batch_append',
+    module: 'Delivery',
+    targetId: batchId,
+    targetType: 'delivery_batch',
+    reason: `Added order ${orderId} to dispatch batch ${updatedBatch.batchNumber}`,
+    metadata: { batchId, orderId, batch: updatedBatch }
+  });
+  return updatedBatch;
+};
+
+/**
  * Manually reorder stops in a batch
  */
 export const reorderBatchStops = async (batchId, newOrderedStops, user) => {

@@ -28,7 +28,7 @@ import { DeliveryBatchModal } from '../../components/delivery/DeliveryBatchModal
 import { PermissionGuard } from '../../components/auth/PermissionGuard';
 import { PERMISSIONS } from '../../utils/permissions';
 import { getAllOrders, subscribeToOrders, subscribeToOrder, updateOrderStatus, clearAllOrdersAndResetSequence } from '../../firebase/orderService';
-import { createDeliveryBatch, getAllDeliveryAgents, getAllDeliveryBatches } from '../../firebase/deliveryService';
+import { appendOrderToDeliveryBatch, createDeliveryBatch, getAllDeliveryAgents, getAllDeliveryBatches } from '../../firebase/deliveryService';
 import { formatCurrency, formatDateTime } from '../../utils/formatters';
 import { useNotification } from '../../context/NotificationContext';
 import { usePermissions } from '../../hooks/usePermissions';
@@ -57,6 +57,7 @@ const AdminOrdersPage = () => {
   const [confirmingOrderId, setConfirmingOrderId] = useState(null);
   const [deliveryDispatchOpen, setDeliveryDispatchOpen] = useState(false);
   const [deliveryDispatchOrderId, setDeliveryDispatchOrderId] = useState(null);
+  const [deliveryDispatchOrderIds, setDeliveryDispatchOrderIds] = useState([]);
   const [dispatchActionOrderId, setDispatchActionOrderId] = useState(null);
   const [dispatchingOrderId, setDispatchingOrderId] = useState(null);
   const [deliveryAgents, setDeliveryAgents] = useState([]);
@@ -178,10 +179,16 @@ const AdminOrdersPage = () => {
     }
   };
 
-  const handleOpenDeliveryDispatch = async (order) => {
-    if (order.status !== 'packed' || dispatchActionOrderId === order.id) return;
+  const handleOpenDeliveryDispatch = async (targetOrders) => {
+    const ordersToDispatch = Array.isArray(targetOrders) ? targetOrders : [targetOrders];
+    if (
+      !ordersToDispatch.length ||
+      ordersToDispatch.some((order) => order.status !== 'packed') ||
+      deliveryDispatchOpen ||
+      dispatchActionOrderId
+    ) return;
 
-    setDispatchActionOrderId(order.id);
+    setDispatchActionOrderId(ordersToDispatch[0].id);
     try {
       const [agents, batches] = await Promise.all([
         getAllDeliveryAgents(),
@@ -189,7 +196,8 @@ const AdminOrdersPage = () => {
       ]);
       setDeliveryAgents(agents);
       setDeliveryBatches(batches);
-      setDeliveryDispatchOrderId(order.id);
+      setDeliveryDispatchOrderId(ordersToDispatch.length === 1 ? ordersToDispatch[0].id : null);
+      setDeliveryDispatchOrderIds(ordersToDispatch.map((order) => order.id));
       setDeliveryDispatchOpen(true);
     } catch (error) {
       notify.error('Could Not Load Delivery Assignment', error.message);
@@ -200,13 +208,59 @@ const AdminOrdersPage = () => {
 
   const handleSaveDeliveryDispatch = async (batchPayload) => {
     try {
-      const batch = await createDeliveryBatch(batchPayload, actionUser);
+      let batch;
+      let dispatchedOrderIds;
+      if (batchPayload.operation === 'append') {
+        batch = await appendOrderToDeliveryBatch(
+          batchPayload.batchId,
+          batchPayload.orderId,
+          batchPayload.stop,
+          actionUser,
+          batchPayload.expectedAgentId
+        );
+        dispatchedOrderIds = [batchPayload.orderId];
+      } else if (batchPayload.operation === 'append-multiple') {
+        dispatchedOrderIds = [];
+        const orderStops = batchPayload.orderStops || [];
+        for (const stop of orderStops) {
+          try {
+            batch = await appendOrderToDeliveryBatch(
+              batchPayload.batchId,
+              stop.orderId,
+              stop,
+              actionUser,
+              batchPayload.expectedAgentId
+            );
+            dispatchedOrderIds.push(stop.orderId);
+          } catch (error) {
+            if (dispatchedOrderIds.length) {
+              throw new Error(`Added ${dispatchedOrderIds.length} of ${orderStops.length} orders before the next order failed: ${error.message}`);
+            }
+            throw error;
+          }
+        }
+      } else {
+        batch = await createDeliveryBatch(batchPayload, actionUser);
+        dispatchedOrderIds = batchPayload.orderIds || batchPayload.stops?.map((stop) => stop.orderId) || [];
+      }
+
       setDeliveryDispatchOpen(false);
       setDeliveryDispatchOrderId(null);
-      setDispatchingOrderId(batch.stops?.[0]?.orderId || batchPayload.stops?.[0]?.orderId);
-      notify.success('Order Dispatched', `${batch.agentName} assigned; order moved to Out for Delivery.`);
+      setDeliveryDispatchOrderIds([]);
+      setSelectedOrderIds([]);
+      setDispatchingOrderId(dispatchedOrderIds[0] || batch.stops?.[0]?.orderId);
+      const dispatchCount = dispatchedOrderIds.length || 1;
+      notify.success(
+        dispatchCount === 1 ? 'Order Dispatched' : 'Orders Dispatched',
+        batchPayload.operation === 'append' || batchPayload.operation === 'append-multiple'
+          ? dispatchCount === 1
+            ? `Added to ${batch.batchNumber}; order moved to Out for Delivery.`
+            : `${dispatchCount} orders added to ${batch.batchNumber} and moved to Out for Delivery.`
+          : `${batch.agentName} assigned; ${dispatchCount} order${dispatchCount === 1 ? '' : 's'} moved to Out for Delivery.`
+      );
     } catch (error) {
       notify.error('Failed to Dispatch Order', error.message);
+      throw error;
     }
   };
 
@@ -215,15 +269,45 @@ const AdminOrdersPage = () => {
     confirmed: 'picking',
     picking: 'picked',
     picked: 'packed',
-    packed: 'ready',
     ready: 'out_for_delivery'
   };
+  const nextStatusLabels = {
+    dispatch: 'Dispatch',
+    confirmed: 'Confirm',
+    picking: 'Picking',
+    picked: 'Picked',
+    packed: 'Packed',
+    ready: 'Ready',
+    out_for_delivery: 'Out for Delivery'
+  };
   const selectedOrders = orders.filter((order) => selectedOrderIds.includes(order.id));
+  const selectedNextStatuses = selectedOrders.map((order) =>
+    order.status === 'packed' ? 'dispatch' : nextOrderStatus[order.status]
+  );
+  const hasSingleSelectedNextStatus = selectedNextStatuses[0] &&
+    selectedNextStatuses.every((status) => status === selectedNextStatuses[0]);
+  const bulkAdvanceLabel = hasSingleSelectedNextStatus
+    ? `Forward to ${nextStatusLabels[selectedNextStatuses[0]] || selectedNextStatuses[0]}`
+    : 'Forward to Next Stage';
+  const bulkActionPermission = selectedOrders.length > 0 &&
+    selectedOrders.every((order) => order.status === 'packed')
+    ? PERMISSIONS.DELIVERY_ASSIGN
+    : PERMISSIONS.ORDERS_EDIT;
   const bulkTargetOrders = orders.filter((order) => bulkOrderIds.includes(order.id));
   const bulkConfirmedOrders = bulkTargetOrders.filter((order) => order.status === 'confirmed');
   const bulkAdvanceableOrders = bulkTargetOrders.filter((order) => nextOrderStatus[order.status]);
 
   const handleOpenBulkAdvance = async (targetOrders = selectedOrders) => {
+    const packedOrders = targetOrders.filter((order) => order.status === 'packed');
+    if (packedOrders.length) {
+      if (packedOrders.length !== targetOrders.length) {
+        notify.info('Select Orders from One Stage', 'Select only packed orders to open the rider dispatch form.');
+        return;
+      }
+      await handleOpenDeliveryDispatch(packedOrders);
+      return;
+    }
+
     const advanceableOrders = targetOrders.filter((order) => nextOrderStatus[order.status]);
     const confirmedOrders = targetOrders.filter((order) => order.status === 'confirmed');
     if (!advanceableOrders.length) {
@@ -573,7 +657,10 @@ const AdminOrdersPage = () => {
           ].map((tab) => (
             <button
               key={tab.id}
-              onClick={() => setStatusFilter(tab.id)}
+              onClick={() => {
+                setSelectedOrderIds([]);
+                setStatusFilter(tab.id);
+              }}
               className={`px-3 py-1 rounded-lg font-medium whitespace-nowrap transition-colors ${
                 statusFilter === tab.id
                   ? 'bg-emerald-800 text-white shadow-sm'
@@ -619,14 +706,14 @@ const AdminOrdersPage = () => {
         }}
         bulkActions={
           <div className="flex flex-wrap items-center gap-2">
-            <PermissionGuard permission={PERMISSIONS.ORDERS_EDIT}>
+            <PermissionGuard permission={bulkActionPermission}>
               <button
                 type="button"
-                onClick={handleOpenBulkAdvance}
+                onClick={() => handleOpenBulkAdvance()}
                 className="btn-primary inline-flex items-center gap-1.5 text-xs py-1"
               >
                 <ArrowRight className="h-3.5 w-3.5" />
-                Forward to Next Stage
+                {bulkAdvanceLabel}
               </button>
             </PermissionGuard>
             <button
@@ -714,12 +801,14 @@ const AdminOrdersPage = () => {
         onClose={() => {
           setDeliveryDispatchOpen(false);
           setDeliveryDispatchOrderId(null);
+          setDeliveryDispatchOrderIds([]);
         }}
         onSave={handleSaveDeliveryDispatch}
         availableOrders={orders}
         agents={deliveryAgents}
         batches={deliveryBatches}
         initialOrderId={deliveryDispatchOrderId}
+        initialOrderIds={deliveryDispatchOrderIds}
       />
 
       {/* Order Detail Modal */}
