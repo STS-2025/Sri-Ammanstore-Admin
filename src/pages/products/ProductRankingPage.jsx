@@ -15,14 +15,20 @@ import {
   Package,
   Layers,
   Search,
-  ArrowRight
+  ArrowRight,
+  Edit,
+  DollarSign
 } from 'lucide-react';
 import { PageHeader } from '../../components/common/PageHeader';
-import { getAllProducts, updateProduct } from '../../firebase/productService';
+import { getAllProducts, updateProduct, updateVariantPrice } from '../../firebase/productService';
 import { getAllOrders } from '../../firebase/orderService';
 import { formatCurrency } from '../../utils/formatters';
 import { useNotification } from '../../context/NotificationContext';
 import { usePermissions } from '../../hooks/usePermissions';
+import { ProductFormModal } from '../../components/products/ProductFormModal';
+import { ProductPriceChangeDialog } from '../../components/products/ProductPriceChangeDialog';
+import { PermissionGuard } from '../../components/auth/PermissionGuard';
+import { PERMISSIONS } from '../../utils/permissions';
 
 const normalizeMatchKey = (value) => String(value || '').trim().toLowerCase();
 
@@ -233,35 +239,13 @@ export const ProductRankingPage = () => {
   const [rankedList, setRankedList] = useState([]);
   const [loading, setLoading] = useState(true);
   const [searchTerm, setSearchTerm] = useState('');
+  const [editingProduct, setEditingProduct] = useState(null);
+  const [priceChangeTarget, setPriceChangeTarget] = useState({ product: null, variant: null });
+  const [priceChangeOpen, setPriceChangeOpen] = useState(false);
 
   const notify = useNotification();
   const { currentUser } = usePermissions();
   const navigate = useNavigate();
-
-  useEffect(() => {
-    const fetchAndRank = async () => {
-      setLoading(true);
-      try {
-        const [allProducts, orders] = await Promise.all([
-          getAllProducts(),
-          getAllOrders()
-        ]);
-        const productMetrics = buildProductMetrics(allProducts, orders);
-        const productsWithMetrics = allProducts.map((product) => ({
-          ...product,
-          views: getProductViews(product),
-          performance: productMetrics.get(product.id)
-        }));
-        applyRankingFilter(productsWithMetrics, activeTab);
-      } catch (err) {
-        notify.error('Failed to load product rankings', err.message);
-        setRankedList([]);
-      } finally {
-        setLoading(false);
-      }
-    };
-    fetchAndRank();
-  }, [activeTab]);
 
   const applyRankingFilter = (items, tab) => {
     let filtered = [...items];
@@ -322,6 +306,63 @@ export const ProductRankingPage = () => {
     }
 
     setRankedList(filtered);
+  };
+
+  const refreshRankedProducts = async () => {
+    setLoading(true);
+    try {
+      const [allProducts, orders] = await Promise.all([
+        getAllProducts(),
+        getAllOrders()
+      ]);
+      const productMetrics = buildProductMetrics(allProducts, orders);
+      const productsWithMetrics = allProducts.map((product) => ({
+        ...product,
+        views: getProductViews(product),
+        performance: productMetrics.get(product.id)
+      }));
+      applyRankingFilter(productsWithMetrics, activeTab);
+    } catch (err) {
+      notify.error('Failed to load product rankings', err.message);
+      setRankedList([]);
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  useEffect(() => {
+    refreshRankedProducts();
+  }, [activeTab]);
+
+  const handleSaveProduct = async (formData) => {
+    try {
+      await updateProduct(editingProduct.id, formData, currentUser);
+      notify.success('Product Updated', `${formData.name} specifications updated.`);
+      setEditingProduct(null);
+      await refreshRankedProducts();
+    } catch (err) {
+      notify.error('Product Update Failed', err.message);
+    }
+  };
+
+  const handlePriceChangeConfirm = async (priceData) => {
+    try {
+      await updateVariantPrice(
+        priceData.productId,
+        priceData.variantId,
+        {
+          newSellingPrice: priceData.newSellingPrice,
+          newMrp: priceData.newMrp,
+          reason: priceData.reason
+        },
+        currentUser
+      );
+      notify.success('Price Updated', 'Revised price saved and recorded to audit trail.');
+      setPriceChangeOpen(false);
+      await refreshRankedProducts();
+    } catch (err) {
+      notify.error('Price Update Failed', err.message);
+    }
   };
 
   const handleMove = (index, direction) => {
@@ -457,9 +498,15 @@ export const ProductRankingPage = () => {
 
       {/* Ranked Product List */}
       <div className="bg-white rounded-2xl border border-slate-200 shadow-subtle p-5 space-y-3">
-        <div className="flex items-center justify-between pb-3 border-b border-slate-100 text-xs text-slate-500 font-semibold uppercase tracking-wider">
+        <div className="hidden md:grid md:grid-cols-[minmax(220px,2fr)_minmax(180px,1.5fr)_120px_80px] items-center gap-3 pb-3 border-b border-slate-100 text-xs text-slate-500 font-semibold uppercase tracking-wider">
           <span>Display Sequence ({displayedList.length} Items)</span>
-          <span>Performance Metric & Manual Reorder</span>
+          <span className="text-right">Performance</span>
+          <span className="text-center">Action</span>
+          <span className="text-center">Rank</span>
+        </div>
+        <div className="flex items-center justify-between pb-3 border-b border-slate-100 text-xs text-slate-500 font-semibold uppercase tracking-wider md:hidden">
+          <span>Display Sequence ({displayedList.length} Items)</span>
+          <span>Performance / Action / Rank</span>
         </div>
 
         {loading ? (
@@ -481,7 +528,7 @@ export const ProductRankingPage = () => {
             return (
               <div
                 key={product.id || index}
-                className="flex flex-col sm:flex-row sm:items-center justify-between p-4 rounded-xl border border-slate-100 hover:border-slate-300 bg-slate-50/50 hover:bg-white transition-all gap-3 group"
+                className="grid grid-cols-1 md:grid-cols-[minmax(220px,2fr)_minmax(180px,1.5fr)_120px_80px] items-center gap-3 p-4 rounded-xl border border-slate-100 hover:border-slate-300 bg-slate-50/50 hover:bg-white transition-all group"
               >
                 {/* Left Info */}
                 <div className="flex items-center gap-3.5 min-w-0">
@@ -528,9 +575,9 @@ export const ProductRankingPage = () => {
                   </div>
                 </div>
 
-                {/* Right Context Metric & Actions */}
-                <div className="flex items-center justify-between sm:justify-end gap-4 shrink-0 pt-2 sm:pt-0 border-t sm:border-t-0 border-slate-100">
-                  {/* Context Metrics Badges based on active Tab */}
+                {/* Context Metrics */}
+                <div className="flex items-center justify-between gap-3 border-t border-slate-100 pt-2 md:block md:border-t-0 md:pt-0">
+                  <span className="text-[10px] font-semibold uppercase tracking-wide text-slate-400 md:hidden">Performance</span>
                   <div className="text-right">
                     {activeTab === 'top_100' && (
                       <span className="text-xs font-bold text-rose-600 bg-rose-50 px-3 py-1 rounded-full border border-rose-200">
@@ -584,10 +631,48 @@ export const ProductRankingPage = () => {
                       </span>
                     )}
                   </div>
+                </div>
 
-                  {/* Manual Reorder sequence buttons */}
+                {/* Product Actions */}
+                <div className="flex items-center justify-between gap-3 border-t border-slate-100 pt-2 md:flex-col md:justify-center md:border-t-0 md:pt-0">
+                  <span className="text-[10px] font-semibold uppercase tracking-wide text-slate-400 md:hidden">Action</span>
+                  <div className="flex items-center gap-1">
+                    <PermissionGuard permission={PERMISSIONS.PRODUCTS_EDIT}>
+                      <button
+                        type="button"
+                        onClick={() => setEditingProduct(product)}
+                        className="p-1.5 rounded-lg border border-slate-200 text-slate-600 hover:bg-emerald-50 hover:text-emerald-700 transition-colors"
+                        title="Edit Product"
+                        aria-label={`Edit ${product.name}`}
+                      >
+                        <Edit className="w-3.5 h-3.5" />
+                      </button>
+                    </PermissionGuard>
+                    {primaryVar.id && (
+                      <PermissionGuard permission={PERMISSIONS.PRODUCTS_PRICE_CHANGE}>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setPriceChangeTarget({ product, variant: primaryVar });
+                            setPriceChangeOpen(true);
+                          }}
+                          className="p-1.5 rounded-lg border border-slate-200 text-slate-600 hover:bg-amber-50 hover:text-amber-700 transition-colors"
+                          title="Change Price (High-Risk Audit)"
+                          aria-label={`Change price for ${product.name}`}
+                        >
+                          <DollarSign className="w-3.5 h-3.5" />
+                        </button>
+                      </PermissionGuard>
+                    )}
+                  </div>
+                </div>
+
+                {/* Manual Rank Controls */}
+                <div className="flex items-center justify-between gap-3 border-t border-slate-100 pt-2 md:flex-col md:justify-center md:border-t-0 md:pt-0">
+                  <span className="text-[10px] font-semibold uppercase tracking-wide text-slate-400 md:hidden">Rank</span>
                   <div className="flex items-center gap-1">
                     <button
+                      type="button"
                       disabled={index === 0}
                       onClick={() => handleMove(index, 'up')}
                       className="p-1.5 rounded-lg border border-slate-200 text-slate-600 hover:bg-slate-100 disabled:opacity-30 disabled:cursor-not-allowed transition-colors"
@@ -596,6 +681,7 @@ export const ProductRankingPage = () => {
                       <MoveUp className="w-3.5 h-3.5" />
                     </button>
                     <button
+                      type="button"
                       disabled={index === displayedList.length - 1}
                       onClick={() => handleMove(index, 'down')}
                       className="p-1.5 rounded-lg border border-slate-200 text-slate-600 hover:bg-slate-100 disabled:opacity-30 disabled:cursor-not-allowed transition-colors"
@@ -610,6 +696,21 @@ export const ProductRankingPage = () => {
           })
         )}
       </div>
+
+      <ProductFormModal
+        isOpen={Boolean(editingProduct)}
+        onClose={() => setEditingProduct(null)}
+        onSubmit={handleSaveProduct}
+        initialData={editingProduct}
+      />
+
+      <ProductPriceChangeDialog
+        isOpen={priceChangeOpen}
+        onClose={() => setPriceChangeOpen(false)}
+        product={priceChangeTarget.product}
+        variant={priceChangeTarget.variant}
+        onConfirmPriceChange={handlePriceChangeConfirm}
+      />
     </div>
   );
 };

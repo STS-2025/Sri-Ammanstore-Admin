@@ -552,12 +552,12 @@ export const DeliveryBatchModal = ({
   if (!isOpen) return null;
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center overflow-y-auto bg-slate-900/60 p-2 backdrop-blur-sm sm:p-4">
+    <div className="fixed inset-0 z-50 flex items-center justify-center p-2 overflow-y-auto bg-slate-900/60 backdrop-blur-sm sm:p-4">
       <div className={`bg-white rounded-2xl shadow-2xl ${hasTargetedDispatch ? 'max-w-3xl' : 'max-w-4xl'} w-full max-h-[calc(100dvh-1rem)] flex min-h-0 flex-col overflow-hidden border border-slate-200 animate-in fade-in zoom-in-95 duration-200 sm:max-h-[calc(100dvh-2rem)]`}>
         {/* Header */}
-        <div className="px-4 py-3 bg-slate-900 text-white flex items-center justify-between shrink-0 sm:px-6 sm:py-4">
+        <div className="flex items-center justify-between px-4 py-3 text-white bg-slate-900 shrink-0 sm:px-6 sm:py-4">
           <div className="flex items-center gap-3">
-            <div className="w-10 h-10 rounded-xl bg-cyan-500/20 text-cyan-400 flex items-center justify-center border border-cyan-500/30">
+            <div className="flex items-center justify-center w-10 h-10 border rounded-xl bg-cyan-500/20 text-cyan-400 border-cyan-500/30">
               <Package className="w-5 h-5" />
             </div>
             <div>
@@ -593,7 +593,7 @@ export const DeliveryBatchModal = ({
           {/* Capacity Config Bar */}
           <div className={`bg-slate-50 border border-slate-200 rounded-xl ${hasTargetedDispatch ? 'p-3 sm:p-4 gap-3' : 'p-4 gap-4'} grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4`}>
             <div>
-              <label className="block text-xs font-semibold text-slate-600 mb-1">
+              <label className="block mb-1 text-xs font-semibold text-slate-600">
                 Cluster Locality / Zone
               </label>
               <input
@@ -606,7 +606,7 @@ export const DeliveryBatchModal = ({
             </div>
 
             <div>
-              <label className="block text-xs font-semibold text-slate-600 mb-1">
+              <label className="block mb-1 text-xs font-semibold text-slate-600">
                 Assign Fleet Rider *
               </label>
               <select
@@ -627,7 +627,7 @@ export const DeliveryBatchModal = ({
             </div>
 
             <div>
-              <label className="block text-xs font-semibold text-slate-600 mb-1">
+              <label className="block mb-1 text-xs font-semibold text-slate-600">
                 Max Orders Allowed
               </label>
               <select
@@ -643,7 +643,7 @@ export const DeliveryBatchModal = ({
             </div>
 
             <div>
-              <label className="block text-xs font-semibold text-slate-600 mb-1">
+              <label className="block mb-1 text-xs font-semibold text-slate-600">
                 Max Vehicle Weight
               </label>
               <select
@@ -660,8 +660,8 @@ export const DeliveryBatchModal = ({
           </div>
 
           {hasTargetedDispatch && assignedAgentId && activeAgentBatches.length > 0 && (
-            <section className="rounded-xl border border-slate-200 bg-white p-4 shadow-sm">
-              <div className="mb-3 flex flex-wrap items-start justify-between gap-2">
+            <section className="p-4 bg-white border shadow-sm rounded-xl border-slate-200">
+              <div className="flex flex-wrap items-start justify-between gap-2 mb-3">
                 <div>
                   <h4 className="text-sm font-bold text-slate-900">Dispatch option</h4>
                   <p className="mt-1 text-xs text-slate-600">
@@ -718,7 +718,7 @@ export const DeliveryBatchModal = ({
               </div>
 
               {dispatchMode === 'append' && selectedActiveBatch && (
-                <div className="mt-3 rounded-lg border border-blue-100 bg-slate-50 p-3">
+                <div className="p-3 mt-3 border border-blue-100 rounded-lg bg-slate-50">
                   <label htmlFor="dispatch-active-batch" className="mb-1.5 block text-xs font-semibold text-slate-700">
                     {activeAgentBatches.length > 1 ? 'Select the active batch' : 'Selected active batch'}
                   </label>
@@ -729,7 +729,7 @@ export const DeliveryBatchModal = ({
                       setSelectedBatchId(event.target.value);
                       setSubmitError('');
                     }}
-                    className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-xs font-semibold text-slate-900 outline-none focus:border-blue-700 focus:ring-1 focus:ring-blue-500"
+                    className="w-full px-3 py-2 text-xs font-semibold bg-white border rounded-lg outline-none border-slate-300 text-slate-900 focus:border-blue-700 focus:ring-1 focus:ring-blue-500"
                   >
                     {activeAgentBatches.map((batch) => (
                       <option key={batch.id} value={batch.id}>
@@ -737,14 +737,14 @@ export const DeliveryBatchModal = ({
                       </option>
                     ))}
                   </select>
-                  <div className="mt-3 grid grid-cols-2 gap-2 text-xs sm:grid-cols-3">
+                  <div className="grid grid-cols-2 gap-2 mt-3 text-xs sm:grid-cols-3">
                     <div className="rounded-md bg-white px-2.5 py-2">
                       <span className="block text-[10px] font-semibold uppercase tracking-wide text-slate-500">Batch status</span>
-                      <span className="mt-1 block font-semibold capitalize text-slate-900">{String(selectedActiveBatch.status).replaceAll('_', ' ')}</span>
+                      <span className="block mt-1 font-semibold capitalize text-slate-900">{String(selectedActiveBatch.status).replaceAll('_', ' ')}</span>
                     </div>
                     <div className="rounded-md bg-white px-2.5 py-2">
                       <span className="block text-[10px] font-semibold uppercase tracking-wide text-slate-500">Orders / limit</span>
-                      <span className="mt-1 block font-semibold text-slate-900">{appendCapacityCheck.totalOrders} / {appendCapacityCheck.maxOrders}</span>
+                      <span className="block mt-1 font-semibold text-slate-900">{appendCapacityCheck.totalOrders} / {appendCapacityCheck.maxOrders}</span>
                     </div>
                     <div className="col-span-2 rounded-md bg-white px-2.5 py-2 sm:col-span-1">
                       <span className="block text-[10px] font-semibold uppercase tracking-wide text-slate-500">Load after append</span>
@@ -754,7 +754,7 @@ export const DeliveryBatchModal = ({
                     </div>
                   </div>
                   {appendCapacityCheck.errors.length > 0 && (
-                    <div role="alert" className="mt-3 rounded-lg border border-rose-300 bg-rose-50 px-3 py-2 text-xs text-rose-900">
+                    <div role="alert" className="px-3 py-2 mt-3 text-xs border rounded-lg border-rose-300 bg-rose-50 text-rose-900">
                       <p className="font-bold">Cannot add to this batch</p>
                       <ul className="mt-1 list-disc space-y-0.5 pl-4">
                         {appendCapacityCheck.errors.map((error) => <li key={error}>{error}</li>)}
@@ -769,7 +769,7 @@ export const DeliveryBatchModal = ({
 
           {/* Realtime Metrics Summary */}
           <div className={`grid grid-cols-2 ${hasTargetedDispatch ? 'gap-2 sm:grid-cols-3 lg:grid-cols-5 sm:gap-3' : 'sm:grid-cols-5 gap-3'}`}>
-            <div className="bg-emerald-50 border border-emerald-200 rounded-xl p-3">
+            <div className="p-3 border bg-emerald-50 border-emerald-200 rounded-xl">
               <span className="text-[11px] font-semibold text-emerald-800 uppercase tracking-wide">Selected Orders</span>
               <p className="text-xl font-bold text-emerald-950 mt-0.5">
                 {capacityCheck.totalOrders} <span className="text-xs font-normal text-emerald-700">/ {maxOrdersCapacity}</span>
@@ -784,17 +784,17 @@ export const DeliveryBatchModal = ({
               </p>
             </div>
 
-            <div className="bg-amber-50 border border-amber-200 rounded-xl p-3">
+            <div className="p-3 border bg-amber-50 border-amber-200 rounded-xl">
               <span className="text-[11px] font-semibold text-amber-800 uppercase tracking-wide">Total COD Cash</span>
               <p className="text-xl font-bold text-amber-950 mt-0.5">₹{capacityCheck.totalCod.toLocaleString('en-IN')}</p>
             </div>
 
-            <div className="bg-purple-50 border border-purple-200 rounded-xl p-3">
+            <div className="p-3 border border-purple-200 bg-purple-50 rounded-xl">
               <span className="text-[11px] font-semibold text-purple-800 uppercase tracking-wide">Est. Distance</span>
               <p className="text-xl font-bold text-purple-950 mt-0.5">{capacityCheck.estimatedDistanceKm} <span className="text-xs font-normal">km</span></p>
             </div>
 
-            <div className="bg-cyan-50 border border-cyan-200 rounded-xl p-3">
+            <div className="p-3 border bg-cyan-50 border-cyan-200 rounded-xl">
               <span className="text-[11px] font-semibold text-cyan-800 uppercase tracking-wide">Promised Route ETA</span>
               <p className="text-xl font-bold text-cyan-950 mt-0.5">~{capacityCheck.estimatedMinutes} <span className="text-xs font-normal">mins</span></p>
             </div>
@@ -820,7 +820,7 @@ export const DeliveryBatchModal = ({
             {/* Left Column: Dispatchable Orders */}
             <div className={`border border-slate-200 rounded-xl p-4 bg-white flex flex-col ${hasTargetedDispatch ? 'h-[260px]' : 'h-[340px]'}`}>
               <div className="flex items-center justify-between pb-3 border-b border-slate-100">
-                <span className="text-xs font-bold text-slate-800 uppercase tracking-wider">
+                <span className="text-xs font-bold tracking-wider uppercase text-slate-800">
                   Available Orders ({dispatchableOrders.length})
                 </span>
                 <span className="text-xs text-slate-500">
@@ -836,9 +836,9 @@ export const DeliveryBatchModal = ({
                   Could not load product weights: {productWeightLoadError}
                 </p>
               )}
-              <div className="overflow-y-auto space-y-2 pt-3 flex-1 pr-1">
+              <div className="flex-1 pt-3 pr-1 space-y-2 overflow-y-auto">
                 {dispatchableOrders.length === 0 ? (
-                  <p className="text-xs text-slate-400 text-center py-10">No packed orders currently awaiting dispatch.</p>
+                  <p className="py-10 text-xs text-center text-slate-400">No packed orders currently awaiting dispatch.</p>
                 ) : (
                   dispatchableOrders.map(order => {
                     const isSelected = selectedOrderIds.includes(order.id);
@@ -858,7 +858,7 @@ export const DeliveryBatchModal = ({
                             type="checkbox"
                             checked={isSelected}
                             onChange={() => {}}
-                            className="w-4 h-4 text-emerald-600 rounded border-slate-300 pointer-events-none"
+                            className="w-4 h-4 rounded pointer-events-none text-emerald-600 border-slate-300"
                           />
                           <div>
                             <div className="flex items-center gap-2">
@@ -867,7 +867,7 @@ export const DeliveryBatchModal = ({
                                 {order.paymentMethod} (₹{order.totalAmount})
                               </span>
                             </div>
-                            <p className="text-xs text-slate-600 font-medium">{order.customerName}</p>
+                            <p className="text-xs font-medium text-slate-600">{order.customerName}</p>
                             <p className={`text-[11px] ${getOrderPhone(order) ? 'text-slate-500' : 'text-rose-600'}`}>
                               {getOrderPhone(order) || 'Customer phone missing'}
                             </p>
@@ -876,7 +876,7 @@ export const DeliveryBatchModal = ({
                             </p>
                           </div>
                         </div>
-                        <span className="text-xs font-semibold text-slate-600 bg-slate-100 px-2 py-1 rounded">
+                        <span className="px-2 py-1 text-xs font-semibold rounded text-slate-600 bg-slate-100">
                           {loadingProductWeights
                             ? 'Loading...'
                             : orderWeight?.complete
@@ -893,7 +893,7 @@ export const DeliveryBatchModal = ({
             {/* Right Column: Sequenced Route Stops */}
             <div className={`border border-slate-200 rounded-xl p-4 bg-slate-50/50 flex flex-col ${hasTargetedDispatch ? 'h-[260px]' : 'h-[340px]'}`}>
               <div className="flex items-center justify-between pb-3 border-b border-slate-200">
-                <span className="text-xs font-bold text-slate-800 uppercase tracking-wider">
+                <span className="text-xs font-bold tracking-wider uppercase text-slate-800">
                   Delivery Route Stops ({orderedStops.length})
                 </span>
                 <span className="text-xs text-slate-500">Reorder stops manually</span>
@@ -901,7 +901,7 @@ export const DeliveryBatchModal = ({
 
               {/* Fixed Store Origin Node */}
               <div className="pt-2">
-                <div className="px-3 py-2 bg-slate-900 text-white rounded-lg flex items-center justify-between text-xs">
+                <div className="flex items-center justify-between px-3 py-2 text-xs text-white rounded-lg bg-slate-900">
                   <div className="flex items-center gap-2">
                     <span className="w-5 h-5 rounded-full bg-emerald-500 text-slate-900 font-bold flex items-center justify-center text-[10px]">
                       H
@@ -913,9 +913,9 @@ export const DeliveryBatchModal = ({
               </div>
 
               {/* Reorderable Stops List */}
-              <div className="overflow-y-auto space-y-2 pt-2 flex-1 pr-1">
+              <div className="flex-1 pt-2 pr-1 space-y-2 overflow-y-auto">
                 {orderedStops.length === 0 ? (
-                  <p className="text-xs text-slate-400 text-center py-8">Select orders from the left to build the delivery run.</p>
+                  <p className="py-8 text-xs text-center text-slate-400">Select orders from the left to build the delivery run.</p>
                 ) : (
                   orderedStops.map((stop, index) => (
                     <div
@@ -923,7 +923,7 @@ export const DeliveryBatchModal = ({
                       className="bg-white p-2.5 rounded-lg border border-slate-200 flex items-center justify-between shadow-xs"
                     >
                       <div className="flex items-center gap-2.5">
-                        <span className="w-6 h-6 rounded-full bg-emerald-100 text-emerald-800 font-bold text-xs flex items-center justify-center shrink-0">
+                        <span className="flex items-center justify-center w-6 h-6 text-xs font-bold rounded-full bg-emerald-100 text-emerald-800 shrink-0">
                           {index + 1}
                         </span>
                         <div>
@@ -948,7 +948,7 @@ export const DeliveryBatchModal = ({
                           type="button"
                           onClick={() => moveStop(index, 'up')}
                           disabled={index === 0}
-                          className="p-1 rounded text-slate-500 hover:text-slate-800 hover:bg-slate-100 disabled:opacity-20 transition-colors"
+                          className="p-1 transition-colors rounded text-slate-500 hover:text-slate-800 hover:bg-slate-100 disabled:opacity-20"
                           title="Move earlier in route"
                         >
                           <ChevronUp className="w-4 h-4" />
@@ -957,7 +957,7 @@ export const DeliveryBatchModal = ({
                           type="button"
                           onClick={() => moveStop(index, 'down')}
                           disabled={index === orderedStops.length - 1}
-                          className="p-1 rounded text-slate-500 hover:text-slate-800 hover:bg-slate-100 disabled:opacity-20 transition-colors"
+                          className="p-1 transition-colors rounded text-slate-500 hover:text-slate-800 hover:bg-slate-100 disabled:opacity-20"
                           title="Move later in route"
                         >
                           <ChevronDown className="w-4 h-4" />
@@ -977,7 +977,7 @@ export const DeliveryBatchModal = ({
         </div>
 
         {/* Modal Footer */}
-        <div className="flex shrink-0 flex-col gap-3 border-t border-slate-200 bg-slate-50 px-4 py-3 sm:flex-row sm:items-center sm:justify-between sm:px-6 sm:py-4">
+        <div className="flex flex-col gap-3 px-4 py-3 border-t shrink-0 border-slate-200 bg-slate-50 sm:flex-row sm:items-center sm:justify-between sm:px-6 sm:py-4">
           <div className="text-xs text-slate-600">
             Route Sequencing: <span className="font-semibold text-slate-800">
               {hasTargetedDispatch && dispatchMode === 'append' && selectedActiveBatch
@@ -990,7 +990,7 @@ export const DeliveryBatchModal = ({
               type="button"
               onClick={onClose}
               disabled={isSaving}
-              className="px-4 py-2 text-sm font-medium text-slate-700 hover:bg-slate-200 rounded-lg transition-colors"
+              className="px-4 py-2 text-sm font-medium transition-colors rounded-lg text-slate-700 hover:bg-slate-200"
             >
               Cancel
             </button>
