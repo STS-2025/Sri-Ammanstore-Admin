@@ -45,6 +45,7 @@ export const CategoriesPage = () => {
   const [isBrandDeleteOpen, setIsBrandDeleteOpen] = useState(false);
   const [brandToDelete, setBrandToDelete] = useState(null);
   const [brandFormData, setBrandFormData] = useState({ name: '', origin: '', status: 'active' });
+  const [activeTab, setActiveTab] = useState('categories');
 
   // Category form state
   const [formData, setFormData] = useState({
@@ -229,19 +230,50 @@ export const CategoriesPage = () => {
         subtitle="Manage grocery product classification, sub-categories, regional naming, and homepage display ordering."
         actions={
           <PermissionGuard permission={PERMISSIONS.CATEGORIES_MANAGE}>
-            <button
-              onClick={handleOpenCreate}
-              className="btn-primary text-xs"
-            >
-              <Plus className="w-3.5 h-3.5" />
-              <span>Add Category</span>
-            </button>
+            {activeTab === 'categories' ? (
+              <button onClick={handleOpenCreate} className="btn-primary text-xs">
+                <Plus className="w-3.5 h-3.5" />
+                <span>Add Category</span>
+              </button>
+            ) : (
+              <button onClick={handleOpenBrandCreate} className="btn-primary text-xs">
+                <Plus className="w-3.5 h-3.5" />
+                <span>Add Brand</span>
+              </button>
+            )}
           </PermissionGuard>
         }
       />
 
+      <div className="flex items-center gap-2 border-b border-slate-200">
+        <button
+          type="button"
+          onClick={() => setActiveTab('categories')}
+          className={`px-4 pb-3 text-sm font-bold border-b-2 transition-colors ${
+            activeTab === 'categories'
+              ? 'border-emerald-600 text-emerald-700'
+              : 'border-transparent text-slate-500 hover:text-slate-800'
+          }`}
+        >
+          Categories
+        </button>
+        <button
+          type="button"
+          onClick={() => setActiveTab('brands')}
+          className={`px-4 pb-3 text-sm font-bold border-b-2 transition-colors ${
+            activeTab === 'brands'
+              ? 'border-emerald-600 text-emerald-700'
+              : 'border-transparent text-slate-500 hover:text-slate-800'
+          }`}
+        >
+          Brands
+        </button>
+      </div>
+
+      {activeTab === 'categories' && (
+        <>
       {/* Categories Grid */}
-      <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-5">
+      <div className="grid grid-cols-1 gap-5 md:grid-cols-2 lg:grid-cols-4">
         {categories.map((category) => (
           <div
             key={category.id}
@@ -325,20 +357,20 @@ export const CategoriesPage = () => {
                 <PermissionGuard permission={PERMISSIONS.CATEGORIES_MANAGE}>
                   <button
                     onClick={() => handleOpenEdit(category)}
-                    className="p-1.5 text-slate-600 hover:text-emerald-700 hover:bg-slate-100 rounded-lg transition-colors"
+                    className="inline-flex items-center justify-center w-9 h-9 text-emerald-700 bg-emerald-50 border border-emerald-200 rounded-lg shadow-sm hover:text-white hover:bg-emerald-600 hover:border-emerald-600 transition-all"
                     title="Edit Category"
                   >
-                    <Edit className="w-3.5 h-3.5" />
+                    <Edit className="w-4 h-4" />
                   </button>
                   <button
                     onClick={() => {
                       setCategoryToDelete(category);
                       setIsDeleteOpen(true);
                     }}
-                    className="p-1.5 text-slate-400 hover:text-rose-600 hover:bg-rose-50 rounded-lg transition-colors"
+                    className="inline-flex items-center justify-center w-9 h-9 text-rose-600 bg-rose-50 border border-rose-200 rounded-lg shadow-sm hover:text-white hover:bg-rose-600 hover:border-rose-600 transition-all"
                     title="Delete Category"
                   >
-                    <Trash2 className="w-3.5 h-3.5" />
+                    <Trash2 className="w-4 h-4" />
                   </button>
                 </PermissionGuard>
               </div>
@@ -346,7 +378,11 @@ export const CategoriesPage = () => {
           </div>
         ))}
       </div>
+        </>
+      )}
 
+      {activeTab === 'brands' && (
+        <>
       {/* Brands */}
       <section className="space-y-4">
         <div className="flex items-center justify-between gap-3">
@@ -359,12 +395,6 @@ export const CategoriesPage = () => {
               Add the brands that should appear in the Add Product form.
             </p>
           </div>
-          <PermissionGuard permission={PERMISSIONS.CATEGORIES_MANAGE}>
-            <button onClick={handleOpenBrandCreate} className="btn-primary text-xs">
-              <Plus className="w-3.5 h-3.5" />
-              <span>Add Brand</span>
-            </button>
-          </PermissionGuard>
         </div>
 
         {brandLoading ? (
@@ -376,25 +406,25 @@ export const CategoriesPage = () => {
             No brands added yet. Add a brand to make it available in the product form.
           </div>
         ) : (
-          <div className="grid grid-cols-1 gap-4 md:grid-cols-2 lg:grid-cols-3">
+          <div className="grid grid-cols-2 gap-3 md:grid-cols-3 lg:grid-cols-5">
             {brands.map((brand) => (
-              <div key={brand.id} className="flex items-center justify-between gap-3 p-4 bg-white border rounded-xl border-slate-200 shadow-subtle">
-                <div className="flex items-center min-w-0 gap-3">
-                  <div className="flex items-center justify-center w-10 h-10 rounded-xl bg-emerald-50 text-emerald-700 shrink-0">
-                    <Building2 className="w-5 h-5" />
+              <div key={brand.id} className="flex items-center justify-between gap-2 p-3 bg-white border rounded-xl border-slate-200 shadow-subtle">
+                <div className="flex items-center min-w-0 gap-2">
+                  <div className="flex items-center justify-center w-8 h-8 rounded-lg bg-emerald-50 text-emerald-700 shrink-0">
+                    <Building2 className="w-4 h-4" />
                   </div>
                   <div className="min-w-0">
-                    <p className="text-sm font-bold truncate text-slate-900">{brand.name}</p>
-                    <p className="text-[11px] truncate text-slate-500">{brand.origin || 'Origin not specified'}</p>
+                    <p className="text-xs font-bold truncate text-slate-900">{brand.name}</p>
+                    <p className="text-[10px] truncate text-slate-500">{brand.origin || 'Origin not specified'}</p>
                     <StatusBadge status={brand.status === 'active' ? 'active' : 'inactive'} />
                   </div>
                 </div>
                 <div className="flex items-center gap-1 shrink-0">
                   <PermissionGuard permission={PERMISSIONS.CATEGORIES_MANAGE}>
-                    <button onClick={() => handleOpenBrandEdit(brand)} className="p-1.5 text-slate-600 hover:text-emerald-700 hover:bg-slate-100 rounded-lg" title="Edit Brand">
+                    <button onClick={() => handleOpenBrandEdit(brand)} className="inline-flex items-center justify-center w-8 h-8 text-emerald-700 bg-emerald-50 border border-emerald-200 rounded-lg shadow-sm hover:text-white hover:bg-emerald-600 hover:border-emerald-600 transition-all" title="Edit Brand">
                       <Edit className="w-3.5 h-3.5" />
                     </button>
-                    <button onClick={() => { setBrandToDelete(brand); setIsBrandDeleteOpen(true); }} className="p-1.5 text-slate-400 hover:text-rose-600 hover:bg-rose-50 rounded-lg" title="Delete Brand">
+                    <button onClick={() => { setBrandToDelete(brand); setIsBrandDeleteOpen(true); }} className="inline-flex items-center justify-center w-8 h-8 text-rose-600 bg-rose-50 border border-rose-200 rounded-lg shadow-sm hover:text-white hover:bg-rose-600 hover:border-rose-600 transition-all" title="Delete Brand">
                       <Trash2 className="w-3.5 h-3.5" />
                     </button>
                   </PermissionGuard>
@@ -404,6 +434,8 @@ export const CategoriesPage = () => {
           </div>
         )}
       </section>
+        </>
+      )}
 
       {/* Brand Form Modal */}
       <FormModal

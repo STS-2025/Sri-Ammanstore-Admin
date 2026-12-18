@@ -69,6 +69,70 @@ import { formatCurrency, formatDateTime } from '../../utils/formatters';
 import { useNotification } from '../../context/NotificationContext';
 import { usePermissions } from '../../hooks/usePermissions';
 
+const normalizePhone = (value) => String(value || '').replace(/\D/g, '').slice(-10);
+
+const getFullAddressText = (address = {}) => {
+  const streetAddressParts = [
+    address.flatNo || address.doorNo || address.houseNo,
+    address.buildingName || address.apartment,
+    address.addressLine1,
+    address.addressLine2 || address.street || address.streetName
+  ].filter(Boolean);
+  const parts = [
+    ...(streetAddressParts.length ? streetAddressParts : [address.addressLine || address.address]),
+    address.landmark,
+    address.locality || address.area || address.neighborhood,
+    address.city || address.district || address.town,
+    address.state || address.stateName,
+    address.pincode || address.pinCode || address.zipCode || address.postalCode,
+    address.country
+  ].filter(Boolean);
+
+  return [...new Set(parts.map((part) => String(part).trim()).filter(Boolean))].join(', ');
+};
+
+const getCustomerOrders = (customer, orders) => {
+  const customerIds = [
+    customer.id,
+    customer.customerId,
+    customer.uid,
+    customer.authUid
+  ].filter(Boolean).map(String);
+  const customerPhone = normalizePhone(
+    customer.mobile || customer.phone || customer.phoneNumber || customer.mobileNumber
+  );
+  const customerEmail = String(customer.email || customer.emailAddress || '').toLowerCase();
+
+  return orders.filter((order) => {
+    const orderIds = [
+      order.customerId,
+      order.customerUid,
+      order.userId,
+      order.uid,
+      order.customer?.id,
+      order.customer?.customerId,
+      order.customer?.uid,
+      order.userProfile?.uid,
+      order.userProfile?.customerId,
+      order.user?.uid,
+      order.user?.id,
+      order.customerDetails?.id,
+      order.customerDetails?.customerId
+    ].filter(Boolean).map(String);
+    if (customerIds.some((id) => orderIds.includes(id))) return true;
+
+    const orderPhone = normalizePhone(
+      order.customerMobile || order.customerPhone || order.phone || order.customer?.mobile || order.customer?.phone
+    );
+    if (customerPhone && orderPhone && customerPhone === orderPhone) return true;
+
+    const orderEmail = String(
+      order.customerEmail || order.email || order.customer?.email || order.userProfile?.email || ''
+    ).toLowerCase();
+    return Boolean(customerEmail && orderEmail && customerEmail === orderEmail);
+  });
+};
+
 export const CustomersPage = () => {
   const [customers, setCustomers] = useState([]);
   const [allOrders, setAllOrders] = useState([]);
@@ -140,8 +204,52 @@ export const CustomersPage = () => {
   const now = new Date();
   const thirtyDaysAgo = new Date(now.getTime() - 30 * 24 * 60 * 60 * 1000);
 
+  const customersWithOrderData = customers.map((customer) => {
+    const matchedOrders = getCustomerOrders(customer, allOrders);
+    const completedOrders = matchedOrders.filter(
+      (order) => !/cancel|failed/i.test(String(order.status || ''))
+    );
+    const totalSpendingFromOrders = completedOrders.reduce(
+      (total, order) => total + Number(order.totalAmount || order.total || 0),
+      0
+    );
+    const latestOrder = [...matchedOrders].sort(
+      (a, b) => new Date(b.createdAt || 0) - new Date(a.createdAt || 0)
+    )[0];
+    const latestOrderWithAddress = [...matchedOrders]
+      .sort((a, b) => new Date(b.createdAt || 0) - new Date(a.createdAt || 0))
+      .find((order) => {
+        const address = order.deliveryAddress || {};
+        return Boolean(address.addressLine || address.locality || address.pincode);
+      });
+    const latestOrderAddress = latestOrderWithAddress?.deliveryAddress || {};
+    const hasOrderAddress = Boolean(
+      latestOrderAddress.addressLine ||
+      latestOrderAddress.locality ||
+      latestOrderAddress.pincode
+    );
+    const addresses = customer.addresses?.length
+      ? customer.addresses
+      : hasOrderAddress
+        ? [{ ...latestOrderAddress, title: latestOrderAddress.title || 'Recent delivery address' }]
+        : [];
+
+    return {
+      ...customer,
+      addresses,
+      totalOrders: matchedOrders.length || customer.totalOrders || 0,
+      totalSpending: matchedOrders.length ? totalSpendingFromOrders : customer.totalSpending || 0,
+      averageOrderValue: completedOrders.length
+        ? totalSpendingFromOrders / completedOrders.length
+        : customer.averageOrderValue || 0,
+      cancelledOrders: matchedOrders.filter((order) => /cancel/i.test(String(order.status || ''))).length ||
+        customer.cancelledOrders || 0,
+      lastOrderDate: latestOrder?.createdAt || customer.lastOrderDate || ''
+    };
+  });
+
   // Filtered & Segmented Customers List
-  const filteredCustomers = customers.filter((cust) => {
+  const filteredCustomers = customersWithOrderData.filter((cust) => {
     // Category Buyer Filter
     if (categoryFilter !== 'ALL') {
       const preferredCat = cust.preferredCategory || 'Rice & Grains';
@@ -178,6 +286,7 @@ export const CustomersPage = () => {
       
       const matchesProfile =
         cust.id?.toLowerCase().includes(q) ||
+        cust.customerId?.toLowerCase().includes(q) ||
         cust.name?.toLowerCase().includes(q) ||
         cust.tamilName?.toLowerCase().includes(q) ||
         cust.mobile?.includes(q) ||
@@ -187,11 +296,8 @@ export const CustomersPage = () => {
       if (matchesProfile) return true;
 
       // Check if q matches any Order ID placed by this customer
-      const matchesOrderId = allOrders.some(
-        (ord) =>
-          (ord.customerId === cust.id || ord.customerMobile === cust.mobile) &&
-          ord.id?.toLowerCase().includes(q)
-      );
+      const matchesOrderId = getCustomerOrders(cust, allOrders)
+        .some((order) => String(order.id || order.orderNumber || '').toLowerCase().includes(q));
 
       return matchesOrderId;
     }
@@ -218,9 +324,8 @@ export const CustomersPage = () => {
     setModalActiveTab('crm');
 
     // Filter customer order history
-    const matchedOrders = allOrders.filter(
-      (o) => o.customerId === cust.id || o.customerMobile === cust.mobile
-    );
+    const matchedOrders = getCustomerOrders(cust, allOrders)
+      .sort((a, b) => new Date(b.createdAt || 0) - new Date(a.createdAt || 0));
     setCustomerOrders(matchedOrders);
 
     // Filter customer coin transaction logs
@@ -348,7 +453,7 @@ export const CustomersPage = () => {
   // Export Filtered Customer Data to Excel / CSV
   const handleExportFilteredCustomers = () => {
     const headers = [
-      { label: 'Customer ID', key: 'id' },
+      { label: 'Customer ID', key: 'customerId' },
       { label: 'Customer Name', key: 'name' },
       { label: 'Tamil Name', key: 'tamilName' },
       { label: 'Mobile Number', key: 'mobile' },
@@ -399,7 +504,7 @@ export const CustomersPage = () => {
             <div className="font-bold text-slate-900 flex items-center gap-1.5">
               <span>{row.name}</span>
               <span className="text-[10px] font-mono text-slate-400 bg-slate-100 px-1 rounded">
-                {row.id}
+                {row.customerId || row.id}
               </span>
             </div>
             {row.tamilName && (
@@ -408,7 +513,7 @@ export const CustomersPage = () => {
             <div className="text-[10px] text-slate-400 font-mono flex items-center gap-2 mt-0.5">
               <span className="flex items-center gap-1">
                 <Phone className="w-3 h-3" />
-                {row.mobile}
+                {row.mobile || 'Phone not provided'}
               </span>
               {row.email && (
                 <span className="flex items-center gap-1">
@@ -427,7 +532,7 @@ export const CustomersPage = () => {
       render: (row) => (
         <div className="text-xs text-slate-700">
           <span className="font-semibold">{row.addresses?.[0]?.locality || row.addresses?.[0]?.city || 'Address not provided'}</span>
-          <span className="block text-[10px] text-slate-400 font-mono">PIN: {row.addresses?.[0]?.pincode}</span>
+          <span className="block text-[10px] text-slate-400 font-mono">PIN: {row.addresses?.[0]?.pincode || '—'}</span>
         </div>
       )
     },
@@ -651,7 +756,7 @@ export const CustomersPage = () => {
         isOpen={detailModalOpen}
         onClose={() => setDetailModalOpen(false)}
         title={`CRM Profile: ${selectedCustomer?.name}`}
-        subtitle={`Customer ID: ${selectedCustomer?.id} • Member since ${selectedCustomer?.registrationDate}`}
+        subtitle={`Customer ID: ${selectedCustomer?.customerId || selectedCustomer?.id} • Member since ${selectedCustomer?.registrationDate || 'N/A'}`}
         maxWidth="max-w-3xl"
         showFooter={false}
       >
@@ -690,7 +795,7 @@ export const CustomersPage = () => {
                 <div className="p-3 bg-slate-100/80 rounded-xl border border-slate-200 grid grid-cols-2 sm:grid-cols-4 gap-2 text-xs font-mono">
                   <div>
                     <span className="text-[10px] text-slate-400 block uppercase">Customer ID</span>
-                    <strong className="text-slate-900">{selectedCustomer.id}</strong>
+                    <strong className="text-slate-900">{selectedCustomer.customerId || selectedCustomer.id}</strong>
                   </div>
                   <div>
                     <span className="text-[10px] text-slate-400 block uppercase">Mobile & Email</span>
@@ -720,7 +825,7 @@ export const CustomersPage = () => {
                   </div>
 
                   <div className="p-3 bg-slate-50 border border-slate-200 rounded-xl">
-                    <span className="text-[10px] text-slate-400 uppercase font-semibold block">Completed Orders</span>
+                    <span className="text-[10px] text-slate-400 uppercase font-semibold block">Total Orders</span>
                     <strong className="text-slate-900 font-bold text-sm font-mono block mt-0.5">
                       {selectedCustomer.totalOrders} Orders
                     </strong>
@@ -927,10 +1032,8 @@ export const CustomersPage = () => {
                   <div key={addr.id} className="p-3 bg-slate-50 rounded-xl border border-slate-200 flex items-start gap-2 text-xs">
                     <MapPin className="w-4 h-4 text-emerald-700 shrink-0 mt-0.5" />
                     <div>
-                      <strong className="text-slate-900">{addr.title}: </strong>
-                      <span className="text-slate-600">
-                        {addr.addressLine}, Landmark: {addr.landmark}, {addr.locality}, PIN: {addr.pincode}
-                      </span>
+                      <strong className="text-slate-900">{addr.title || 'Delivery address'}: </strong>
+                      <span className="text-slate-600">{getFullAddressText(addr) || 'Address not provided'}</span>
                     </div>
                   </div>
                 ))}

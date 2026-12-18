@@ -433,6 +433,7 @@ exports.verifyDeliveryOtp = onCall(async (request) => {
   const orderId = String(request.data?.orderId || '').trim();
   const customerAuthToken = String(request.data?.customerAuthToken || '').trim();
   const codCollectedAmount = Number(request.data?.codCollectedAmount || 0);
+  const codCollectionMethod = String(request.data?.codCollectionMethod || '').trim().toUpperCase();
   if (!batchId || !orderId || !customerAuthToken) {
     throw new HttpsError('invalid-argument', 'Confirm the customer phone OTP before completing this delivery.');
   }
@@ -492,6 +493,12 @@ exports.verifyDeliveryOtp = onCall(async (request) => {
     if (stop.paymentMethod === 'COD' && codCollectedAmount <= 0) {
       return { error: 'Enter the COD amount collected before completing this delivery.' };
     }
+    if (stop.paymentMethod === 'COD' && !['CASH', 'UPI'].includes(codCollectionMethod)) {
+      return { error: 'Select Cash or UPI for this COD collection.' };
+    }
+    if (stop.paymentMethod !== 'COD' && codCollectionMethod) {
+      return { error: 'Collection method is only applicable to COD orders.' };
+    }
 
     const deliveredAt = new Date(now).toISOString();
     const updatedStop = {
@@ -499,11 +506,16 @@ exports.verifyDeliveryOtp = onCall(async (request) => {
       status: 'delivered',
       deliveredAt,
       otpVerified: true,
-      ...(stop.paymentMethod === 'COD' ? { codAmountCollected: codCollectedAmount } : {}),
+      ...(stop.paymentMethod === 'COD' ? {
+        codAmountCollected: codCollectedAmount,
+        codCollectionMethod
+      } : {}),
       ...(request.data?.proofPhotoUrl ? { proofPhotoUrl: String(request.data.proofPhotoUrl) } : {})
     };
     stops[stopIndex] = updatedStop;
     const orderSnapshotData = orderSnapshot.data();
+    const codIsCash = stop.paymentMethod === 'COD' && codCollectionMethod === 'CASH';
+    const codIsUpi = stop.paymentMethod === 'COD' && codCollectionMethod === 'UPI';
     const deliveredTimelineEntry = {
       status: 'delivered',
       label: 'Delivered to Customer',
@@ -513,17 +525,26 @@ exports.verifyDeliveryOtp = onCall(async (request) => {
       actorName: actor.name,
       actorEmail: actor.email,
       actorRole: actor.role,
-      otpVerified: true
+      otpVerified: true,
+      ...(stop.paymentMethod === 'COD' ? {
+        codCollectionMethod,
+        codCollectedAmount,
+        codCashCollected: codIsCash ? codCollectedAmount : 0,
+        codUpiCollected: codIsUpi ? codCollectedAmount : 0
+      } : {})
     };
 
     const hasPending = stops.some((item) => item.status === 'pending' || item.status === 'reached');
     const totalCodCollected = Number(batch.totalCodCollected || 0) +
-      (stop.paymentMethod === 'COD' ? codCollectedAmount : 0);
+      (codIsCash ? codCollectedAmount : 0);
+    const totalCodUpiCollected = Number(batch.totalCodUpiCollected || 0) +
+      (codIsUpi ? codCollectedAmount : 0);
     transaction.update(batchRef, {
       stops,
       status: hasPending ? 'in_transit' : 'completed',
       ...(!hasPending ? { completedAt: deliveredAt } : {}),
       totalCodCollected,
+      totalCodUpiCollected,
       updatedAt: new Date(now)
     });
     transaction.set(orderRef, {
@@ -534,6 +555,9 @@ exports.verifyDeliveryOtp = onCall(async (request) => {
       ...(stop.paymentMethod === 'COD' ? {
         codAmountCollected: codCollectedAmount,
         codCollected: codCollectedAmount,
+        codCollectionMethod,
+        codCashCollected: codIsCash ? codCollectedAmount : 0,
+        codUpiCollected: codIsUpi ? codCollectedAmount : 0,
         paymentStatus: codCollectedAmount >= Number(stop.codAmount || orderSnapshotData.totalAmount || codCollectedAmount)
           ? 'paid'
           : 'partial',
@@ -558,6 +582,12 @@ exports.verifyDeliveryOtp = onCall(async (request) => {
       actorEmail: actor.email,
       actorRole: actor.role,
       otpVerified: true,
+      ...(stop.paymentMethod === 'COD' ? {
+        codCollectionMethod,
+        codCollectedAmount,
+        codCashCollected: codIsCash ? codCollectedAmount : 0,
+        codUpiCollected: codIsUpi ? codCollectedAmount : 0
+      } : {}),
       timestamp: new Date(deliveredAt)
     });
     transaction.update(otpRef, { status: 'used', usedAtMs: now });
@@ -574,7 +604,10 @@ exports.verifyDeliveryOtp = onCall(async (request) => {
       transaction.update(agentRef, {
         completedToday: Number(agent.completedToday || 0) + 1,
         ...(stop.paymentMethod === 'COD'
-          ? { codCollectedToday: Number(agent.codCollectedToday || 0) + codCollectedAmount }
+        ? {
+            codCollectedToday: Number(agent.codCollectedToday || 0) + (codIsCash ? codCollectedAmount : 0),
+            codUpiCollectedToday: Number(agent.codUpiCollectedToday || 0) + (codIsUpi ? codCollectedAmount : 0)
+          }
           : {}),
         ...(hasPending || agent.currentBatchId !== batchId
           ? {}

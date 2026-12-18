@@ -84,7 +84,47 @@ export const getAllCustomers = async () => {
 export const getAllOnlineCustomers = async () => {
   if (!isFirebaseConfigured) return [];
   const snap = await getDocs(collection(db, COLLECTIONS.ONLINE_CUSTOMERS));
-  return snap.docs.map((customerDoc) => ({ id: customerDoc.id, ...customerDoc.data() }));
+  return snap.docs.map((customerDoc) => {
+    const data = customerDoc.data();
+    const profile = data.profile || data.userProfile || data.customer || data.user || {};
+    const name = data.name || data.fullName || data.displayName || data.customerName ||
+      [data.firstName, data.lastName].filter(Boolean).join(' ') ||
+      profile.name || profile.fullName || profile.displayName ||
+      [profile.firstName, profile.lastName].filter(Boolean).join(' ');
+    const mobile = data.mobile || data.phone || data.phoneNumber || data.mobileNumber ||
+      data.customerMobile || data.customerPhone || data.number ||
+      profile.mobile || profile.phone || profile.phoneNumber || profile.mobileNumber || profile.number;
+    const email = data.email || data.emailAddress || profile.email || profile.emailAddress;
+    const address = data.address || data.deliveryAddress || data.shippingAddress || data.defaultAddress ||
+      profile.address || profile.deliveryAddress || profile.shippingAddress || profile.defaultAddress;
+    const addressList = Array.isArray(data.addresses)
+      ? data.addresses
+      : (address && typeof address === 'object' ? [address] : []);
+    const addresses = addressList
+      .filter((entry) => entry && typeof entry === 'object' && !Array.isArray(entry))
+      .map((entry) => ({
+        ...entry,
+        locality: entry.locality || entry.city || entry.district || entry.town || '',
+        pincode: entry.pincode || entry.pinCode || entry.zipCode || entry.postalCode || ''
+      }));
+
+    return {
+      ...data,
+      id: customerDoc.id,
+      customerId: data.customerId || data.customerCode || customerDoc.id,
+      name: name || 'Online Customer',
+      mobile: mobile || '',
+      email: email || '',
+      addresses,
+      totalSpending: data.totalSpending ?? data.totalSpent ?? data.totalSpend ?? 0,
+      totalOrders: data.totalOrders ?? data.orderCount ?? data.ordersCount ?? 0,
+      averageOrderValue: data.averageOrderValue ?? data.averageSpend ?? 0,
+      smartCoins: data.smartCoins ?? data.coins ?? data.coinBalance ?? 0,
+      registrationDate: data.registrationDate || data.registeredAt || data.createdAt || data.joinedAt || '',
+      lastOrderDate: data.lastOrderDate || data.lastOrderAt || '',
+      status: data.status || 'Active'
+    };
+  });
 };
 
 /**

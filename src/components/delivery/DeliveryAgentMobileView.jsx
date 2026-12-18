@@ -663,9 +663,15 @@ useEffect(() => {
   const [otpSending, setOtpSending] = useState(false);
   const [otpVerifying, setOtpVerifying] = useState(false);
   const [otpSent, setOtpSent] = useState(false);
+  const [otpVerified, setOtpVerified] = useState(false);
+  const [otpPopupOpen, setOtpPopupOpen] = useState(false);
+  const [otpDigits, setOtpDigits] = useState(['', '', '', '', '', '']);
   const [otpError, setOtpError] = useState('');
+  const [customerAuthToken, setCustomerAuthToken] = useState('');
+  const [codCollectionMethod, setCodCollectionMethod] = useState('CASH');
   const [codAmountCollected, setCodAmountCollected] = useState('');
   const [proofPhotoUrl, setProofPhotoUrl] = useState('');
+  const otpDigitRefs = useRef([]);
 
   // Failure form state
   const [failureReason, setFailureReason] = useState('Customer unavailable');
@@ -700,11 +706,16 @@ useEffect(() => {
     if (!activeBatch || otpSending) return;
     setOtpSending(true);
     setOtpSent(false);
+    setOtpVerified(false);
+    setCustomerAuthToken('');
+    setOtpDigits(['', '', '', '', '', '']);
     setOtpError('');
     try {
       await sendDeliveryPhoneOtp(stop.phone);
       await prepareDeliveryOtpChallenge(activeBatch.id, stop.orderId);
       setOtpSent(true);
+      setOtpPopupOpen(true);
+      window.setTimeout(() => otpDigitRefs.current[0]?.focus(), 50);
     } catch (error) {
       await cancelDeliveryPhoneOtp();
       setOtpError(error.message || 'Could not send the customer OTP.');
@@ -720,9 +731,76 @@ useEffect(() => {
     setActionType('deliver');
     setOtpCode('');
     setOtpSent(false);
+    setOtpVerified(false);
+    setCustomerAuthToken('');
+    setOtpDigits(['', '', '', '', '', '']);
+    setOtpPopupOpen(false);
     setOtpError('');
+    setCodCollectionMethod('CASH');
     setCodAmountCollected(stop.paymentMethod === 'COD' ? stop.codAmount : '');
     setProofPhotoUrl('https://images.unsplash.com/photo-1549465220-1a8b9238cd48?auto=format&fit=crop&w=400&q=80');
+  };
+
+  const handleOtpDigitChange = (index, value) => {
+    const digits = value.replace(/\D/g, '').slice(0, 6 - index);
+    if (digits.length > 1) {
+      setOtpDigits((current) => {
+        const next = [...current];
+        digits.split('').forEach((digit, offset) => {
+          if (index + offset < 6) next[index + offset] = digit;
+        });
+        return next;
+      });
+      otpDigitRefs.current[Math.min(index + digits.length, 5)]?.focus();
+      return;
+    }
+
+    const digit = digits.slice(-1);
+    setOtpDigits((current) => {
+      const next = [...current];
+      next[index] = digit;
+      return next;
+    });
+    if (digit && index < 5) otpDigitRefs.current[index + 1]?.focus();
+  };
+
+  const handleOtpDigitKeyDown = (index, event) => {
+    if (event.key === 'Backspace' && !otpDigits[index] && index > 0) {
+      otpDigitRefs.current[index - 1]?.focus();
+    }
+  };
+
+  const handleOtpDigitPaste = (event) => {
+    event.preventDefault();
+    const pastedDigits = event.clipboardData.getData('text').replace(/\D/g, '').slice(0, 6);
+    if (!pastedDigits) return;
+    const next = ['', '', '', '', '', ''];
+    pastedDigits.split('').forEach((digit, index) => { next[index] = digit; });
+    setOtpDigits(next);
+    otpDigitRefs.current[Math.min(pastedDigits.length, 5)]?.focus();
+  };
+
+  const handleVerifyOtpOnly = async () => {
+    const enteredOtp = otpDigits.join('');
+    if (!/^\d{6}$/.test(enteredOtp)) {
+      setOtpError('Enter the 6-digit OTP sent to the customer.');
+      return;
+    }
+
+    setOtpVerifying(true);
+    setOtpError('');
+    try {
+      const token = await confirmDeliveryPhoneOtp(enteredOtp);
+      setCustomerAuthToken(token);
+      setOtpCode(enteredOtp);
+      setOtpVerified(true);
+      setOtpPopupOpen(false);
+      setOtpDigits(['', '', '', '', '', '']);
+    } catch (error) {
+      setOtpError(error.message || 'OTP verification failed. Please try again.');
+    } finally {
+      setOtpVerifying(false);
+    }
   };
 
   const handleOpenFailModal = (stop) => {
@@ -746,9 +824,8 @@ useEffect(() => {
 
   const handleConfirmDeliver = async () => {
     if (!selectedStopForAction || !activeBatch) return;
-    const enteredOtp = otpCode.trim();
-    if (!/^\d{6}$/.test(enteredOtp)) {
-      setOtpError('Enter the 6-digit OTP sent to the customer.');
+    if (!otpVerified || !customerAuthToken) {
+      setOtpError('Verify the customer OTP before completing delivery.');
       return;
     }
     if (selectedStopForAction.paymentMethod === 'COD' && (!codAmountCollected || Number(codAmountCollected) <= 0)) {
@@ -759,7 +836,6 @@ useEffect(() => {
     setOtpVerifying(true);
     setOtpError('');
     try {
-      const customerAuthToken = await confirmDeliveryPhoneOtp(enteredOtp);
       await verifyDeliveryOtp({
         batchId: activeBatch.id,
         orderId: selectedStopForAction.orderId,
@@ -767,7 +843,10 @@ useEffect(() => {
         proofPhotoUrl,
         codCollectedAmount: selectedStopForAction.paymentMethod === 'COD'
           ? Number(codAmountCollected || selectedStopForAction.codAmount)
-          : 0
+          : 0,
+        codCollectionMethod: selectedStopForAction.paymentMethod === 'COD'
+          ? codCollectionMethod
+          : null
       });
       setSelectedStopForAction(null);
       setActionType(null);
@@ -1086,123 +1165,262 @@ useEffect(() => {
       {actionType === 'deliver' && selectedStopForAction && (
         <div className="fixed inset-0 z-[120] flex items-end justify-center bg-slate-900/70 p-0 backdrop-blur-sm sm:items-center sm:p-3">
           <div
-            className="flex max-h-[calc(100dvh-env(safe-area-inset-top)-env(safe-area-inset-bottom))] w-full max-w-sm flex-col overflow-hidden rounded-t-2xl bg-white shadow-2xl sm:max-h-[90vh] sm:rounded-2xl"
+            role="dialog"
+            aria-modal="true"
+            aria-labelledby="deliver-modal-title"
+            className="flex max-h-[calc(100dvh-env(safe-area-inset-top)-env(safe-area-inset-bottom))] w-full max-w-sm flex-col overflow-hidden rounded-t-3xl bg-white shadow-2xl sm:max-h-[90vh] sm:rounded-2xl"
             style={{ marginBottom: 'env(safe-area-inset-bottom)' }}
           >
-            <div className="flex items-center justify-between px-4 py-3 border-b shrink-0 border-slate-100">
-              <div>
-                <h4 className="text-sm font-bold text-slate-900">Confirm Delivery Handover</h4>
-                <p className="text-xs text-slate-500">{selectedStopForAction.orderId} • {selectedStopForAction.customerName}</p>
-              </div>
-              <button onClick={() => { setActionType(null); setSelectedStopForAction(null); }} className="flex items-center justify-center h-11 w-11 text-slate-400">
-                <XCircle className="w-5 h-5" />
-              </button>
-            </div>
-
-            <div className="flex-1 min-h-0 px-4 py-4 space-y-4 overflow-y-auto">
-              {/* COD Collection Check */}
-              {selectedStopForAction.paymentMethod === 'COD' ? (
-                <div className="p-3 border bg-amber-50 border-amber-200 rounded-xl">
-                  <label className="block mb-1 text-xs font-bold tracking-wider uppercase text-amber-900">
-                    Collect Cash on Delivery (₹) *
-                  </label>
-                  <div className="relative">
-                    <IndianRupee className="w-4 h-4 absolute left-3 top-2.5 text-amber-700" />
-                    <input
-                      type="number"
-                      value={codAmountCollected}
-                      onChange={(e) => setCodAmountCollected(e.target.value)}
-                      placeholder="e.g. 540"
-                      className="w-full py-2 pr-3 text-base font-bold bg-white border rounded-lg outline-none pl-9 text-slate-900 border-amber-300 focus:ring-2 focus:ring-amber-500"
-                    />
-                  </div>
-                  <p className="text-[11px] text-amber-800 mt-1">Expected bill amount: ₹{selectedStopForAction.codAmount}</p>
-                </div>
-              ) : (
-                <div className="p-2.5 bg-emerald-50 border border-emerald-200 rounded-xl text-xs text-emerald-800 font-medium">
-                  ✓ Prepaid Order (UPI/Card). No cash to collect.
-                </div>
-              )}
-
-              {/* Customer SMS Notification Banner */}
-              <div className="p-2.5 bg-blue-50 border border-blue-200 rounded-xl text-xs text-blue-900 flex items-center justify-between gap-2">
-                <div className="flex items-center gap-2">
-                  <Phone className="w-4 h-4 text-blue-600 shrink-0" />
-                  <div>
-                    <p className="font-bold text-[11px] leading-tight">
-                      {otpSending ? 'Sending Firebase OTP…' : otpSent ? 'OTP sent to customer' : 'OTP not sent'}
-                    </p>
-                    <p className="text-[10px] text-blue-700 font-mono">
-                      {selectedStopForAction.phone ? `••••${selectedStopForAction.phone.slice(-4)}` : 'Phone number unavailable'}
-                    </p>
-                  </div>
+            <div className="shrink-0 bg-slate-900 px-4 pb-4 pt-3 text-white">
+              <div className="mb-3 flex h-1 w-10 items-center justify-center self-center rounded-full bg-slate-500/70 sm:hidden" aria-hidden="true" />
+              <div className="flex items-start justify-between gap-3">
+                <div className="min-w-0">
+                  <p className="mb-1 text-[11px] font-bold uppercase tracking-[0.18em] text-emerald-300">Handover checkpoint</p>
+                  <h4 id="deliver-modal-title" className="text-lg font-bold leading-tight">Complete delivery</h4>
+                  <p className="mt-1 truncate text-xs font-medium text-slate-300">
+                    #{selectedStopForAction.orderId} · {selectedStopForAction.customerName}
+                  </p>
                 </div>
                 <button
                   type="button"
-                  disabled={otpSending || !selectedStopForAction.phone}
-                  onClick={() => handleSendOtp(selectedStopForAction)}
-                  className="shrink-0 rounded-lg border border-blue-300 bg-white px-2.5 py-1.5 text-[10px] font-bold text-blue-800 disabled:opacity-50"
-                >{otpSent ? 'Resend OTP' : 'Send OTP'}</button>
-              </div>
-              <p className="text-[10px] text-slate-500">
-                This site is protected by reCAPTCHA. The Google{' '}
-                <a className="underline" href="https://policies.google.com/privacy" target="_blank" rel="noreferrer">Privacy Policy</a>{' '}
-                and{' '}
-                <a className="underline" href="https://policies.google.com/terms" target="_blank" rel="noreferrer">Terms of Service</a>{' '}
-                apply.
-              </p>
-
-              {/* Customer OTP */}
-              <div>
-                <label className="block mb-1 text-xs font-bold tracking-wider uppercase text-slate-700">
-                  Customer 6-Digit Delivery OTP *
-                </label>
-                <div className="relative">
-                  <KeyRound className="w-4 h-4 absolute left-3 top-2.5 text-slate-400" />
-                  <input
-                    type="text"
-                    maxLength={6}
-                    inputMode="numeric"
-                    autoComplete="one-time-code"
-                    value={otpCode}
-                    onChange={(e) => setOtpCode(e.target.value.replace(/\D/g, '').slice(0, 6))}
-                    placeholder="Enter OTP provided by customer"
-                    className="w-full py-2 pr-3 text-sm font-semibold tracking-wider border rounded-lg outline-none pl-9 border-slate-300 focus:ring-2 focus:ring-emerald-500"
-                  />
-                </div>
+                  onClick={() => { setOtpPopupOpen(false); setActionType(null); setSelectedStopForAction(null); }}
+                  className="-mr-2 flex h-11 w-11 shrink-0 items-center justify-center rounded-full text-slate-300 outline-none transition-colors hover:bg-white/10 hover:text-white focus-visible:ring-2 focus-visible:ring-white"
+                  aria-label="Close deliver order modal"
+                >
+                  <X className="h-5 w-5" />
+                </button>
               </div>
 
-              {otpError && <p className="text-xs font-medium text-rose-700" role="alert">{otpError}</p>}
-              {otpSent && <p className="text-[11px] text-slate-500">Ask the customer for the code. It expires after 10 minutes.</p>}
-
-              <div className="flex items-center justify-between gap-3 p-3 border bg-slate-50 border-slate-200 rounded-xl">
+              <div className="mt-4 flex items-center" aria-label="Delivery confirmation steps">
                 <div className="flex items-center gap-2">
-                  <FileCheck className="w-4 h-4 text-emerald-600" />
-                  <span className="text-xs font-semibold text-slate-700">Doorstep Handover Verified</span>
+                  <span className="flex h-7 w-7 items-center justify-center rounded-full bg-emerald-400 text-xs font-black text-slate-950">1</span>
+                  <span className="text-xs font-bold text-white">Payment</span>
                 </div>
-                <span className="text-right text-[10px] font-semibold text-slate-500">
-                  {otpVerifying
-                    ? 'Verifying customer OTP…'
-                    : otpSent
-                    ? 'Pending OTP verification'
-                    : 'Verified automatically after OTP'}
-                </span>
+                <div className="mx-2 h-px flex-1 bg-slate-600" aria-hidden="true" />
+                <div className="flex items-center gap-2">
+                  <span className={`flex h-7 w-7 items-center justify-center rounded-full text-xs font-black ${otpVerified ? 'bg-emerald-400 text-slate-950' : otpSent ? 'bg-blue-400 text-slate-950' : 'bg-slate-700 text-slate-200 ring-1 ring-slate-500'}`}>2</span>
+                  <span className={`text-xs font-bold ${otpVerified || otpSent ? 'text-white' : 'text-slate-300'}`}>OTP</span>
+                </div>
               </div>
             </div>
 
-            <div className="p-3 bg-white border-t shrink-0 border-slate-100">
-            <button
-              type="button"
-              onClick={handleConfirmDeliver}
-              disabled={!otpSent || otpSending || otpVerifying}
-              className="flex items-center justify-center w-full gap-2 py-3 text-sm font-bold text-white transition-colors shadow-md min-h-12 rounded-xl bg-emerald-600 hover:bg-emerald-700 disabled:cursor-not-allowed disabled:opacity-50"
-            >
-              <CheckCircle2 className="w-5 h-5" />
-              {otpVerifying ? 'Verifying OTP…' : 'Verify OTP & Complete Handover'}
-            </button>
+            <div className="flex-1 min-h-0 space-y-4 overflow-y-auto px-4 py-4">
+              {/* COD Collection Check */}
+              {selectedStopForAction.paymentMethod === 'COD' ? (
+                <section className="rounded-xl border border-amber-300 bg-amber-50 p-2" aria-labelledby="cash-collection-title">
+                  <div className="mb-1 flex items-start justify-between gap-3">
+                    <div>
+                      <p id="cash-collection-title" className="text-xs font-black uppercase tracking-wider text-amber-950">COD amount</p>
+                      <p className="text-[11px] font-medium text-amber-800">Fixed order amount</p>
+                    </div>
+                    <div className="rounded-lg border border-amber-200 bg-white px-2.5 py-1 text-right">
+                      <p className="text-[10px] font-bold uppercase text-amber-700">Expected</p>
+                      <p className="text-sm font-black text-slate-900">₹{selectedStopForAction.codAmount}</p>
+                    </div>
+                  </div>
+                  <label htmlFor="cod-amount" className="sr-only">Collected COD amount</label>
+                  <div className="relative">
+                    <IndianRupee className="absolute left-3 top-2.5 h-5 w-5 text-amber-700" />
+                    <input
+                      id="cod-amount"
+                      type="number"
+                      value={codAmountCollected}
+                      readOnly
+                      aria-readonly="true"
+                      title="Collected COD amount is locked"
+                      className="h-10 w-full cursor-not-allowed rounded-lg border border-slate-300 bg-slate-100 pl-10 pr-3 text-lg font-black text-slate-700 outline-none"
+                    />
+                  </div>
+                  <p className="mt-1 text-[11px] font-semibold text-amber-900">
+                    Collected amount: ₹{codAmountCollected || '0'}
+                  </p>
+                </section>
+              ) : (
+                <section className="flex items-center gap-3 rounded-xl border border-emerald-200 bg-emerald-50 p-3.5" aria-label="Prepaid order">
+                  <span className="flex h-10 w-10 shrink-0 items-center justify-center rounded-full bg-emerald-600 text-white">
+                    <CheckCircle2 className="h-5 w-5" />
+                  </span>
+                  <div>
+                    <p className="text-sm font-black text-emerald-950">Already paid</p>
+                    <p className="mt-0.5 text-xs font-medium text-emerald-800">UPI / Card · No cash to collect</p>
+                  </div>
+                </section>
+              )}
+
+              {selectedStopForAction.paymentMethod === 'COD' && otpVerified && (
+                <section className="rounded-xl border border-slate-200 bg-slate-50 p-3" aria-labelledby="collection-method-title">
+                  <p id="collection-method-title" className="text-xs font-black uppercase tracking-wider text-slate-800">
+                    Collection method
+                  </p>
+                  <div className="mt-2 grid grid-cols-2 gap-2" role="radiogroup" aria-label="COD collection method">
+                    {['CASH', 'UPI'].map((method) => (
+                      <button
+                        key={method}
+                        type="button"
+                        role="radio"
+                        aria-checked={codCollectionMethod === method}
+                        onClick={() => setCodCollectionMethod(method)}
+                        className={`min-h-11 rounded-lg border px-3 text-sm font-black outline-none transition-colors focus-visible:ring-2 focus-visible:ring-emerald-600 ${
+                          codCollectionMethod === method
+                            ? 'border-emerald-600 bg-emerald-600 text-white'
+                            : 'border-slate-300 bg-white text-slate-700 hover:border-slate-400'
+                        }`}
+                      >
+                        {method === 'CASH' ? 'Cash' : 'UPI'}
+                      </button>
+                    ))}
+                  </div>
+                </section>
+              )}
+
+              {/* Customer SMS Notification Banner */}
+              <section className={`rounded-xl border p-3 ${otpVerified ? 'border-emerald-300 bg-emerald-50' : 'border-blue-200 bg-blue-50'}`} aria-labelledby="otp-status-title">
+                <div className="flex items-center justify-between gap-3">
+                  <div className="flex min-w-0 items-center gap-2.5">
+                    <span className={`flex h-9 w-9 shrink-0 items-center justify-center rounded-full text-white ${otpVerified ? 'bg-emerald-600' : 'bg-blue-600'}`}>
+                      {otpVerified ? <CheckCircle2 className="h-5 w-5" /> : <Phone className="h-4 w-4" />}
+                    </span>
+                    <div className="min-w-0">
+                      <p id="otp-status-title" className={`text-xs font-black ${otpVerified ? 'text-emerald-950' : 'text-blue-950'}`}>
+                        {otpVerified ? 'Verified successfully' : otpSending ? 'Sending OTP…' : otpSent ? 'OTP sent to customer' : 'Customer OTP required'}
+                      </p>
+                      <p className={`mt-0.5 font-mono text-[11px] font-bold ${otpVerified ? 'text-emerald-700' : 'text-blue-700'}`}>
+                        {selectedStopForAction.phone ? `Mobile •••• ${selectedStopForAction.phone.slice(-4)}` : 'Phone number unavailable'}
+                      </p>
+                    </div>
+                  </div>
+                  <button
+                    type="button"
+                    disabled={otpSending || otpVerifying || !selectedStopForAction.phone}
+                    onClick={() => handleSendOtp(selectedStopForAction)}
+                    className={`min-h-11 shrink-0 rounded-lg border bg-white px-3 text-xs font-black outline-none transition-colors focus-visible:ring-2 disabled:cursor-not-allowed disabled:opacity-50 ${
+                      otpVerified
+                        ? 'border-emerald-300 text-emerald-800 focus-visible:ring-emerald-600'
+                        : 'border-blue-300 text-blue-800 hover:bg-blue-100 focus-visible:ring-blue-600'
+                    }`}
+                  >
+                    {otpVerified ? 'Resend' : otpSent ? 'Resend' : otpSending ? 'Sending' : 'Send OTP'}
+                  </button>
+                </div>
+                <p className="mt-2 text-[10px] leading-relaxed text-slate-500">
+                  Protected by reCAPTCHA. Google{' '}
+                  <a className="underline underline-offset-2" href="https://policies.google.com/privacy" target="_blank" rel="noreferrer">Privacy</a>{' · '}
+                  <a className="underline underline-offset-2" href="https://policies.google.com/terms" target="_blank" rel="noreferrer">Terms</a>
+                </p>
+              </section>
+
+              {otpError && (
+                <div id="delivery-otp-error" className="flex items-start gap-2 rounded-lg border border-rose-200 bg-rose-50 px-3 py-2.5 text-xs font-bold text-rose-800" role="alert">
+                  <AlertTriangle className="mt-px h-4 w-4 shrink-0" />
+                  <span>{otpError}</span>
+                </div>
+              )}
+              {otpSent && !otpVerified && !otpError && <p id="delivery-otp-expiry" className="sr-only">The OTP expires after 10 minutes.</p>}
+
+              <div className={`flex items-center gap-3 rounded-xl border p-3 ${otpVerifying ? 'border-emerald-300 bg-emerald-50' : 'border-slate-200 bg-slate-50'}`}>
+                <span className="flex h-9 w-9 shrink-0 items-center justify-center rounded-full bg-slate-900 text-emerald-300">
+                  {otpVerifying ? <RefreshCw className="h-4 w-4 animate-spin" /> : <ShieldCheck className="h-5 w-5" />}
+                </span>
+                <div className="min-w-0 flex-1">
+                  <p className="text-xs font-black text-slate-900">Secure doorstep handover</p>
+                  <p className="mt-0.5 text-[11px] font-medium text-slate-600">
+                    {otpVerifying
+                      ? 'Verifying customer phone…'
+                      : otpVerified
+                      ? 'Phone verified · ready to complete'
+                      : otpSent
+                      ? 'OTP sent · enter code in popup'
+                      : 'Send the OTP before completing'}
+                  </p>
+                </div>
+                {otpVerified && (
+                  <span className="shrink-0 rounded-full bg-emerald-100 px-2 py-1 text-[10px] font-black text-emerald-800">Verified</span>
+                )}
+              </div>
+            </div>
+
+            <div className="shrink-0 border-t border-slate-200 bg-white p-3">
+              <button
+                type="button"
+                onClick={handleConfirmDeliver}
+                disabled={!otpVerified || otpSending || otpVerifying}
+                className="flex min-h-12 w-full items-center justify-center gap-2 rounded-xl bg-emerald-600 px-4 py-3 text-sm font-black text-white shadow-lg shadow-emerald-900/10 outline-none transition-colors hover:bg-emerald-700 focus-visible:ring-2 focus-visible:ring-emerald-600 focus-visible:ring-offset-2 disabled:cursor-not-allowed disabled:bg-slate-300 disabled:text-slate-600 disabled:shadow-none"
+              >
+                {otpVerifying ? <RefreshCw className="h-5 w-5 animate-spin" /> : <CheckCircle2 className="h-5 w-5" />}
+                {otpVerifying ? 'Completing delivery…' : 'Complete delivery'}
+              </button>
             </div>
           </div>
         </div>
+      )}
+
+      {otpPopupOpen && selectedStopForAction && createPortal(
+        <div
+          className="fixed inset-0 z-[150] flex items-center justify-center bg-slate-950/60 p-4 backdrop-blur-sm"
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="otp-popup-title"
+        >
+          <div className="w-full max-w-[340px] rounded-2xl border border-slate-200 bg-white p-4 shadow-2xl">
+            <div className="flex items-start justify-between gap-3">
+              <div>
+                <p className="text-[10px] font-black uppercase tracking-[0.16em] text-blue-700">Customer verification</p>
+                <h4 id="otp-popup-title" className="mt-1 text-lg font-black text-slate-950">Enter 6-digit OTP</h4>
+              </div>
+              <button
+                type="button"
+                onClick={() => setOtpPopupOpen(false)}
+                className="flex h-10 w-10 shrink-0 items-center justify-center rounded-full text-slate-500 outline-none hover:bg-slate-100 focus-visible:ring-2 focus-visible:ring-slate-500"
+                aria-label="Close OTP popup"
+              >
+                <X className="h-5 w-5" />
+              </button>
+            </div>
+            <p className="mt-1 text-xs font-medium text-slate-600">
+              Code sent to •••• {selectedStopForAction.phone?.slice(-4)}
+            </p>
+
+            <div className="mt-4 grid grid-cols-6 gap-2" onPaste={handleOtpDigitPaste}>
+              {otpDigits.map((digit, index) => (
+                <input
+                  key={index}
+                  ref={(element) => { otpDigitRefs.current[index] = element; }}
+                  type="text"
+                  inputMode="numeric"
+                  pattern="[0-9]*"
+                  maxLength={index === 0 ? 6 : 1}
+                  name={index === 0 ? 'one-time-code' : undefined}
+                  autoComplete={index === 0 ? 'one-time-code' : 'off'}
+                  value={digit}
+                  onChange={(event) => handleOtpDigitChange(index, event.target.value)}
+                  onKeyDown={(event) => handleOtpDigitKeyDown(index, event)}
+                  aria-label={`OTP digit ${index + 1}`}
+                  className="h-12 min-w-0 rounded-lg border border-slate-300 bg-slate-50 text-center text-lg font-black text-slate-950 outline-none focus:border-blue-600 focus:bg-white focus:ring-2 focus:ring-blue-500"
+                />
+              ))}
+            </div>
+
+            <p className="mt-2 text-[11px] font-medium text-slate-500">The OTP expires after 10 minutes.</p>
+
+            {otpError && (
+              <div className="mt-3 flex items-start gap-2 rounded-lg border border-rose-200 bg-rose-50 px-3 py-2 text-xs font-bold text-rose-800" role="alert">
+                <AlertTriangle className="mt-px h-4 w-4 shrink-0" />
+                <span>{otpError}</span>
+              </div>
+            )}
+
+            <button
+              type="button"
+              onClick={handleVerifyOtpOnly}
+              disabled={otpVerifying || otpDigits.join('').length !== 6}
+              className="mt-4 flex min-h-12 w-full items-center justify-center gap-2 rounded-xl bg-blue-700 px-4 py-3 text-sm font-black text-white outline-none transition-colors hover:bg-blue-800 focus-visible:ring-2 focus-visible:ring-blue-600 focus-visible:ring-offset-2 disabled:cursor-not-allowed disabled:bg-slate-300 disabled:text-slate-600"
+            >
+              {otpVerifying ? <RefreshCw className="h-5 w-5 animate-spin" /> : <ShieldCheck className="h-5 w-5" />}
+              {otpVerifying ? 'Verifying phone…' : 'Verify'}
+            </button>
+          </div>
+        </div>,
+        document.body
       )}
 
       {/* Report Delivery Failure Modal */}

@@ -3,7 +3,7 @@ import { createPortal } from 'react-dom';
 import { 
   Settings, Store, Clock, IndianRupee, Coins, ShieldCheck, Save, 
   AlertTriangle, Truck, Bell, Download, RefreshCw, KeyRound, CheckCircle2, Trash2, Barcode as BarcodeIcon,
-  MapPin, X
+  MapPin, X, Hash
 } from 'lucide-react';
 import { PosSettingsSection } from '../../components/pos/PosSettingsSection';
 import { PageHeader } from '../../components/common/PageHeader';
@@ -25,6 +25,81 @@ import {
 } from '../../firebase/businessSettingsService';
 
 const SETTINGS_LOCAL_KEY = 'grocery_admin_business_settings_v5';
+const ONLINE_ID_SETTING_KEYS = [
+  'onlineOrderIdPrefix',
+  'onlineOrderIdSeparator',
+  'onlineOrderIdIncludeDate',
+  'onlineOrderIdDateFormat',
+  'onlineOrderStartingNumber',
+  'onlineOrderIdNumberLength',
+  'onlineCustomerIdPrefix',
+  'onlineCustomerIdSeparator',
+  'onlineCustomerStartingNumber',
+  'onlineCustomerIdNumberLength'
+];
+
+const omitOnlineIdSettings = (settings = {}) => Object.fromEntries(
+  Object.entries(settings).filter(([key]) => !ONLINE_ID_SETTING_KEYS.includes(key))
+);
+
+const getOnlineIdSettings = (settings = {}) => Object.fromEntries(
+  ONLINE_ID_SETTING_KEYS
+    .filter((key) => Object.prototype.hasOwnProperty.call(settings, key))
+    .map((key) => [key, settings[key]])
+);
+
+const normalizeOnlineIdSettings = (config = {}) => Object.fromEntries(
+  Object.entries({
+    ...getOnlineIdSettings(config),
+    onlineOrderIdPrefix: config.onlineOrderIdPrefix ?? config.orderIdFormat?.prefix,
+    onlineOrderIdSeparator: config.onlineOrderIdSeparator ?? config.orderIdFormat?.separator,
+    onlineOrderIdIncludeDate: config.onlineOrderIdIncludeDate ?? config.orderIdFormat?.includeDate,
+    onlineOrderIdDateFormat: config.onlineOrderIdDateFormat ?? config.orderIdFormat?.dateFormat,
+    onlineOrderStartingNumber: config.onlineOrderStartingNumber ?? config.orderIdFormat?.startingNumber,
+    onlineOrderIdNumberLength: config.onlineOrderIdNumberLength ?? config.orderIdFormat?.numberLength,
+    onlineCustomerIdPrefix: config.onlineCustomerIdPrefix ?? config.customerIdFormat?.prefix,
+    onlineCustomerIdSeparator: config.onlineCustomerIdSeparator ?? config.customerIdFormat?.separator,
+    onlineCustomerStartingNumber: config.onlineCustomerStartingNumber ?? config.customerIdFormat?.startingNumber,
+    onlineCustomerIdNumberLength: config.onlineCustomerIdNumberLength ?? config.customerIdFormat?.numberLength
+  }).filter(([, value]) => value !== undefined)
+);
+
+const formatOrderIdDate = (date, format) => {
+  const day = String(date.getDate()).padStart(2, '0');
+  const month = String(date.getMonth() + 1).padStart(2, '0');
+  const fullYear = String(date.getFullYear());
+  const shortYear = fullYear.slice(-2);
+  const formats = {
+    DDMMYYYY: `${day}${month}${fullYear}`,
+    MMDDYYYY: `${month}${day}${fullYear}`,
+    YYYYMMDD: `${fullYear}${month}${day}`,
+    DDMMYY: `${day}${month}${shortYear}`,
+    YYMMDD: `${shortYear}${month}${day}`
+  };
+  return formats[format] || formats.DDMMYYYY;
+};
+
+const createOnlineCustomerConfig = (settings) => {
+  const orderIdFormat = {
+    prefix: settings.onlineOrderIdPrefix || 'ORD',
+    separator: settings.onlineOrderIdSeparator ?? '-',
+    includeDate: settings.onlineOrderIdIncludeDate !== false,
+    dateFormat: settings.onlineOrderIdDateFormat || 'DDMMYYYY',
+    startingNumber: settings.onlineOrderStartingNumber ?? 1,
+    numberLength: settings.onlineOrderIdNumberLength ?? 6
+  };
+  const customerIdFormat = {
+    prefix: settings.onlineCustomerIdPrefix || 'CUS',
+    separator: settings.onlineCustomerIdSeparator ?? '-',
+    startingNumber: settings.onlineCustomerStartingNumber ?? 1,
+    numberLength: settings.onlineCustomerIdNumberLength ?? 6
+  };
+
+  return {
+    orderIdFormat,
+    customerIdFormat
+  };
+};
 
 const loadGoogleMaps = (apiKey) => {
   if (window.google?.maps) return Promise.resolve(window.google.maps);
@@ -80,6 +155,15 @@ export const SettingsPage = () => {
       maxCodAmount: 3000,
       orderCutoffTime: '20:00',
       maxItemsPerOrder: 40,
+      onlineOrderIdPrefix: 'ORD',
+      onlineOrderIdSeparator: '-',
+      onlineOrderIdIncludeDate: true,
+      onlineOrderStartingNumber: 1,
+      onlineOrderIdNumberLength: 6,
+      onlineCustomerIdPrefix: 'CUS',
+      onlineCustomerIdSeparator: '-',
+      onlineCustomerStartingNumber: 1,
+      onlineCustomerIdNumberLength: 6,
 
       // 3. Delivery & Fleet Configuration
       deliveryZones: 'Gandhipuram, RS Puram, Tatabad, Saibaba Colony, Peelamedu, Town Hall, Ramanathapuram, Singanallur',
@@ -115,13 +199,23 @@ export const SettingsPage = () => {
     const loadCloudSettings = async () => {
       if (!isFirebaseConfigured) return;
       try {
-        const settingsSnapshot = await getDoc(doc(db, COLLECTIONS.BUSINESS_SETTINGS, 'businessSettings'));
-        if (!cancelled && settingsSnapshot.exists()) {
-          const cloudSettings = settingsSnapshot.data();
-          const mergedSettings = normalizeBusinessSettings({ ...settings, ...cloudSettings });
+        const [settingsSnapshot, onlineConfigSnapshot] = await Promise.all([
+          getDoc(doc(db, COLLECTIONS.BUSINESS_SETTINGS, 'businessSettings')),
+          getDoc(doc(db, COLLECTIONS.BUSINESS_SETTINGS, 'OnlineCustomerConfig'))
+        ]);
+        if (!cancelled) {
+          const businessSettings = settingsSnapshot.exists() ? settingsSnapshot.data() : {};
+          const cloudSettings = omitOnlineIdSettings(businessSettings);
+          const onlineConfig = onlineConfigSnapshot.exists()
+            ? normalizeOnlineIdSettings(onlineConfigSnapshot.data())
+            : getOnlineIdSettings(businessSettings);
+          const mergedSettings = normalizeBusinessSettings({ ...settings, ...cloudSettings, ...onlineConfig });
           setSettings(mergedSettings);
           const localSettings = JSON.parse(localStorage.getItem(SETTINGS_LOCAL_KEY) || '{}');
-          localStorage.setItem(SETTINGS_LOCAL_KEY, JSON.stringify({ ...localSettings, ...mergedSettings }));
+          localStorage.setItem(SETTINGS_LOCAL_KEY, JSON.stringify({
+            ...omitOnlineIdSettings(localSettings),
+            ...omitOnlineIdSettings(mergedSettings)
+          }));
         }
       } catch (error) {
         console.warn('[SettingsPage] Could not load cloud settings:', error);
@@ -148,14 +242,20 @@ export const SettingsPage = () => {
   const handleConfirmSave = async ({ reason }) => {
     try {
       const normalizedSettings = normalizeBusinessSettings(settings);
-      localStorage.setItem(SETTINGS_LOCAL_KEY, JSON.stringify(normalizedSettings));
+      const businessSettingsPayload = omitOnlineIdSettings(normalizedSettings);
+      const onlineIdSettings = createOnlineCustomerConfig(normalizedSettings);
+      localStorage.setItem(SETTINGS_LOCAL_KEY, JSON.stringify(businessSettingsPayload));
       if (isFirebaseConfigured) {
         await setDoc(doc(db, COLLECTIONS.BUSINESS_SETTINGS, 'businessSettings'), {
-          ...normalizedSettings,
+          ...businessSettingsPayload,
           updatedAt: serverTimestamp()
         }, { merge: true });
+        await setDoc(doc(db, COLLECTIONS.BUSINESS_SETTINGS, 'OnlineCustomerConfig'), {
+          ...onlineIdSettings,
+          updatedAt: serverTimestamp()
+        });
       }
-      notifyBusinessSettingsUpdated(normalizedSettings);
+      notifyBusinessSettingsUpdated(businessSettingsPayload);
 
       await logActivity(
         currentUser || { id: 'admin', name: 'Super Admin' },
@@ -372,6 +472,7 @@ export const SettingsPage = () => {
         {[
           { id: 'business', label: 'Store Profile & Legal', icon: Store },
           { id: 'pos', label: 'Customer ID & POS Settings', icon: BarcodeIcon },
+          { id: 'online-ids', label: 'Online Order & Customer IDs', icon: Hash },
           { id: 'orders', label: 'Orders & Cart Rules', icon: IndianRupee },
           { id: 'delivery', label: 'Delivery & Fleet Zones', icon: Truck },
           { id: 'notifications', label: 'Communication Gateways', icon: Bell },
@@ -549,6 +650,120 @@ export const SettingsPage = () => {
               </div>
             </div>
           </div>
+        )}
+
+        {activeSection === 'online-ids' && (
+          (() => {
+            const today = new Date();
+            const datePart = formatOrderIdDate(today, settings.onlineOrderIdDateFormat || 'DDMMYYYY');
+            const orderSeparator = settings.onlineOrderIdSeparator ?? '-';
+            const customerSeparator = settings.onlineCustomerIdSeparator ?? '-';
+            const orderPreview = [
+              settings.onlineOrderIdPrefix || 'ORD',
+              settings.onlineOrderIdIncludeDate ? datePart : null,
+              String(settings.onlineOrderStartingNumber ?? 1).padStart(Number(settings.onlineOrderIdNumberLength ?? 6), '0')
+            ].filter(Boolean).join(orderSeparator);
+            const customerPreview = [
+              settings.onlineCustomerIdPrefix || 'CUS',
+              String(settings.onlineCustomerStartingNumber ?? 1).padStart(Number(settings.onlineCustomerIdNumberLength ?? 6), '0')
+            ].filter(Boolean).join(customerSeparator);
+
+            return (
+              <div className="space-y-5">
+                <div className="p-6 space-y-5 bg-white border shadow-xs rounded-2xl border-slate-200">
+                  <div className="pb-3 border-b border-slate-100">
+                    <h3 className="text-sm font-bold text-slate-900">Online Order ID Format</h3>
+                    <p className="mt-1 text-xs text-slate-500">Configure the format used for online/storefront order IDs.</p>
+                  </div>
+                  <div className="grid grid-cols-1 gap-4 md:grid-cols-2 lg:grid-cols-5">
+                    <div>
+                      <label className="input-label">ID Prefix</label>
+                      <input type="text" value={settings.onlineOrderIdPrefix || 'ORD'} onChange={(e) => setSettings({ ...settings, onlineOrderIdPrefix: e.target.value.toUpperCase() })} className="font-mono text-xs input-text" />
+                    </div>
+                    <div>
+                      <label className="input-label">Separator</label>
+                      <select value={settings.onlineOrderIdSeparator ?? '-'} onChange={(e) => setSettings({ ...settings, onlineOrderIdSeparator: e.target.value })} className="text-xs input-text">
+                        <option value="-">Hyphen (-)</option>
+                        <option value="/">Slash (/)</option>
+                        <option value="_">Underscore (_)</option>
+                        <option value="">No separator</option>
+                      </select>
+                    </div>
+                    <div>
+                      <label className="input-label">Starting Number</label>
+                      <input type="number" min="1" value={settings.onlineOrderStartingNumber ?? 1} onChange={(e) => setSettings({ ...settings, onlineOrderStartingNumber: Number(e.target.value) })} className="font-mono text-xs input-text" />
+                    </div>
+                    <div>
+                      <label className="input-label">Number Length</label>
+                      <select value={settings.onlineOrderIdNumberLength ?? 6} onChange={(e) => setSettings({ ...settings, onlineOrderIdNumberLength: Number(e.target.value) })} className="text-xs input-text">
+                        {[4, 5, 6, 7, 8].map((length) => <option key={length} value={length}>{length} digits</option>)}
+                      </select>
+                    </div>
+                    <div>
+                      <label className="input-label">Date Format</label>
+                      <select value={settings.onlineOrderIdDateFormat || 'DDMMYYYY'} onChange={(e) => setSettings({ ...settings, onlineOrderIdDateFormat: e.target.value })} className="text-xs input-text">
+                        <option value="DDMMYYYY">DDMMYYYY</option>
+                        <option value="MMDDYYYY">MMDDYYYY</option>
+                        <option value="YYYYMMDD">YYYYMMDD</option>
+                        <option value="DDMMYY">DDMMYY</option>
+                        <option value="YYMMDD">YYMMDD</option>
+                      </select>
+                    </div>
+                    <label className="flex items-center gap-2 mt-6 cursor-pointer">
+                      <input type="checkbox" checked={Boolean(settings.onlineOrderIdIncludeDate)} onChange={(e) => setSettings({ ...settings, onlineOrderIdIncludeDate: e.target.checked })} className="w-4 h-4 rounded border-slate-300 text-emerald-600" />
+                      <span className="text-xs font-bold text-slate-700">Include date</span>
+                    </label>
+                  </div>
+                  <div className="flex items-center justify-between p-4 text-white rounded-xl bg-slate-900">
+                    <div>
+                      <span className="block text-[10px] font-bold uppercase tracking-wider text-slate-400">Live Preview</span>
+                      <span className="font-mono text-lg font-black text-emerald-400">{orderPreview}</span>
+                    </div>
+                    <span className="text-[11px] text-slate-400">Online orders</span>
+                  </div>
+                </div>
+
+                <div className="p-6 space-y-5 bg-white border shadow-xs rounded-2xl border-slate-200">
+                  <div className="pb-3 border-b border-slate-100">
+                    <h3 className="text-sm font-bold text-slate-900">Online Customer ID Setup</h3>
+                    <p className="mt-1 text-xs text-slate-500">Configure customer IDs created through the online store/customer account flow.</p>
+                  </div>
+                  <div className="grid grid-cols-1 gap-4 md:grid-cols-2 lg:grid-cols-4">
+                    <div>
+                      <label className="input-label">Customer ID Prefix</label>
+                      <input type="text" value={settings.onlineCustomerIdPrefix || 'CUS'} onChange={(e) => setSettings({ ...settings, onlineCustomerIdPrefix: e.target.value.toUpperCase() })} className="font-mono text-xs input-text" />
+                    </div>
+                    <div>
+                      <label className="input-label">Separator</label>
+                      <select value={settings.onlineCustomerIdSeparator ?? '-'} onChange={(e) => setSettings({ ...settings, onlineCustomerIdSeparator: e.target.value })} className="text-xs input-text">
+                        <option value="-">Hyphen (-)</option>
+                        <option value="/">Slash (/)</option>
+                        <option value="_">Underscore (_)</option>
+                        <option value="">No separator</option>
+                      </select>
+                    </div>
+                    <div>
+                      <label className="input-label">Starting Number</label>
+                      <input type="number" min="1" value={settings.onlineCustomerStartingNumber ?? 1} onChange={(e) => setSettings({ ...settings, onlineCustomerStartingNumber: Number(e.target.value) })} className="font-mono text-xs input-text" />
+                    </div>
+                    <div>
+                      <label className="input-label">Number Length</label>
+                      <select value={settings.onlineCustomerIdNumberLength ?? 6} onChange={(e) => setSettings({ ...settings, onlineCustomerIdNumberLength: Number(e.target.value) })} className="text-xs input-text">
+                        {[4, 5, 6, 7, 8].map((length) => <option key={length} value={length}>{length} digits</option>)}
+                      </select>
+                    </div>
+                  </div>
+                  <div className="flex items-center justify-between p-4 text-white rounded-xl bg-slate-900">
+                    <div>
+                      <span className="block text-[10px] font-bold uppercase tracking-wider text-slate-400">Live Preview</span>
+                      <span className="font-mono text-lg font-black text-emerald-400">{customerPreview}</span>
+                    </div>
+                    <span className="text-[11px] text-slate-400">Online customers</span>
+                  </div>
+                </div>
+              </div>
+            );
+          })()
         )}
 
         {/* SECTION 2: Orders & Cart Rules */}

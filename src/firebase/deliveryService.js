@@ -39,12 +39,12 @@ export const prepareDeliveryOtpChallenge = async (batchId, orderId) => {
   return prepareChallenge({ batchId, orderId });
 };
 
-export const verifyDeliveryOtp = async ({ batchId, orderId, customerAuthToken, codCollectedAmount, proofPhotoUrl }) => {
+export const verifyDeliveryOtp = async ({ batchId, orderId, customerAuthToken, codCollectedAmount, codCollectionMethod, proofPhotoUrl }) => {
   if (!isFirebaseConfigured) {
     throw new Error('Secure delivery OTP requires a configured Firebase project.');
   }
   const verifyOtp = httpsCallable(functions, 'verifyDeliveryOtp');
-  return verifyOtp({ batchId, orderId, customerAuthToken, codCollectedAmount, proofPhotoUrl });
+  return verifyOtp({ batchId, orderId, customerAuthToken, codCollectedAmount, codCollectionMethod, proofPhotoUrl });
 };
 
 export const markDeliveryStopReached = async (batchId, orderId) => {
@@ -645,7 +645,7 @@ export const reorderBatchStops = async (batchId, newOrderedStops, user) => {
 /**
  * Delivery Agent Action: Update stop status (reached, delivered, failed)
  */
-export const updateStopDeliveryStatus = async (batchId, orderId, { status, failureReason, failureNotes, otpCode, proofPhotoUrl, codCollectedAmount }, user) => {
+export const updateStopDeliveryStatus = async (batchId, orderId, { status, failureReason, failureNotes, otpCode, proofPhotoUrl, codCollectedAmount, codCollectionMethod }, user) => {
   const batches = getStoredBatches();
   let bIndex = batches.findIndex(b => b.id === batchId);
   let batch = bIndex >= 0 ? batches[bIndex] : null;
@@ -704,7 +704,12 @@ export const updateStopDeliveryStatus = async (batchId, orderId, { status, failu
     stop.failureReason = null;
     if (stop.paymentMethod === 'COD') {
       stop.codAmountCollected = codCollectedAmount !== undefined ? codCollectedAmount : stop.codAmount;
-      batch.totalCodCollected = (batch.totalCodCollected || 0) + (stop.codAmountCollected || 0);
+      stop.codCollectionMethod = codCollectionMethod === 'UPI' ? 'UPI' : 'CASH';
+      if (stop.codCollectionMethod === 'CASH') {
+        batch.totalCodCollected = (batch.totalCodCollected || 0) + (stop.codAmountCollected || 0);
+      } else {
+        batch.totalCodUpiCollected = (batch.totalCodUpiCollected || 0) + (stop.codAmountCollected || 0);
+      }
     }
   } else if (status === 'failed') {
     stop.failedAt = new Date().toISOString();
@@ -732,7 +737,12 @@ export const updateStopDeliveryStatus = async (batchId, orderId, { status, failu
       if (status === 'delivered') {
         agents[agIndex].completedToday += 1;
         if (stop.paymentMethod === 'COD') {
-          agents[agIndex].codCollectedToday += Number(stop.codAmountCollected || stop.codAmount || 0);
+          if (stop.codCollectionMethod === 'UPI') {
+            agents[agIndex].codUpiCollectedToday = Number(agents[agIndex].codUpiCollectedToday || 0)
+              + Number(stop.codAmountCollected || stop.codAmount || 0);
+          } else {
+            agents[agIndex].codCollectedToday += Number(stop.codAmountCollected || stop.codAmount || 0);
+          }
         }
       } else if (status === 'failed') {
         agents[agIndex].failedToday += 1;
@@ -782,7 +792,17 @@ export const updateStopDeliveryStatus = async (batchId, orderId, { status, failu
           actorEmail: lifecycleActor.email,
           actorRole: lifecycleActor.role
         };
-        if (status === 'delivered') order.status = 'delivered';
+        if (status === 'delivered') {
+          order.status = 'delivered';
+          if (stop.paymentMethod === 'COD') {
+            const collected = Number(stop.codAmountCollected || stop.codAmount || 0);
+            order.codAmountCollected = collected;
+            order.codCollected = collected;
+            order.codCollectionMethod = stop.codCollectionMethod || 'CASH';
+            order.codCashCollected = stop.codCollectionMethod === 'UPI' ? 0 : collected;
+            order.codUpiCollected = stop.codCollectionMethod === 'UPI' ? collected : 0;
+          }
+        }
         order.timeline = [...(order.timeline || []), timelineEntry];
         order.orderStatusHistory = [
           ...(order.orderStatusHistory || []),
@@ -815,6 +835,7 @@ export const updateStopDeliveryStatus = async (batchId, orderId, { status, failu
         stops: batch.stops,
         status: batch.status,
         totalCodCollected: batch.totalCodCollected || 0,
+        totalCodUpiCollected: batch.totalCodUpiCollected || 0,
         updatedAt: serverTimestamp()
       });
     } catch (err) {
